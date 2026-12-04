@@ -814,9 +814,9 @@ def _project_required_features(project: CanonicalProjectRevision) -> set[str]:
     for row in rows:
         visual = row.authored_state.get("visual")
         tracks = row.authored_state.get("timeline_tracks", ())
-        if (isinstance(visual, Mapping) and "opacity" in visual
+        if (isinstance(visual, Mapping) and ("opacity" in visual or visual.get("shape") == "text")
             or isinstance(tracks, (list, tuple)) and any(isinstance(track, Mapping) and
-                (track.get("property") == "visual.opacity" or "easing" in track or "cycles" in track) for track in tracks)
+                (track.get("property") in ("visual.opacity", "visual.fill") or "easing" in track or "cycles" in track) for track in tracks)
             or any(behaviour.authored_config.get("author_kind") in ("visual-opacity", "visual-position") for behaviour in row.behaviours.values())):
             required.add(VISUAL_AUTHORING_FEATURE)
     return required

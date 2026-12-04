@@ -209,6 +209,25 @@ class RenaissanceAuthoringTests(unittest.TestCase):
 
 
 class RenaissanceAnimationBreadthTests(unittest.TestCase):
+    def test_text_and_colour_tracks_are_canonical_and_bounded(self):
+        session = AuthoringSession.blank("ren-text")
+        tid = session.create_thing(label="Title", authored_state={"visual": {**BASE_VISUAL, "shape": "text", "text": "SplashMX", "font_size": 32}})
+        track = session.edit_visual_timeline(tid, property_name="visual.fill", keyframes=[{"tick": 0, "value": "#000000"}, {"tick": 60, "value": "#FFFFFF"}])
+        projection = build_editor_godot_play_projection(session.project)["things"][0]
+        self.assertEqual(projection["visual"]["text"], "SplashMX")
+        self.assertEqual(projection["visual"]["font_size"], 32)
+        self.assertEqual(projection["timeline_tracks"][0]["keyframes"][-1]["value"], "#ffffff")
+        before = session.project
+        for visual in ({"text": "x" * 257}, {"font_size": 3}):
+            with self.assertRaises(AuthoringError):
+                session.update_visual_state(tid, visual=visual)
+            self.assertIs(session.project, before)
+        with self.assertRaises(AuthoringError):
+            session.edit_visual_timeline(tid, track_id=track, keyframes=[{"tick": 0, "value": "#000000"}, {"tick": 60, "value": "invalid"}])
+        self.assertIs(session.project, before)
+        duplicate = session.duplicate_visual_thing(tid)
+        self.assertEqual(session.document.things[duplicate].authored_state["visual"]["text"], "SplashMX")
+
     def test_opacity_easing_cycles_and_duplicate(self):
         session = AuthoringSession.blank("ren-animation")
         tid = session.create_thing(label="Animated", authored_state={"visual": {**BASE_VISUAL, "opacity": 0.7}})

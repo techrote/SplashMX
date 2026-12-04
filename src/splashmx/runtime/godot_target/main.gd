@@ -269,6 +269,13 @@ func _on_editor_live_projection(_result, response_code, _headers, body):
         z_order += 1
         var polygon = Polygon2D.new()
         node.add_child(polygon)
+        var text_label = Label.new()
+        text_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+        text_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+        text_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+        text_label.clip_text = true
+        text_label.visible = false
+        node.add_child(text_label)
         var area = Area2D.new()
         area.input_pickable = interactive_events.has("pointer_click")
         var collision = CollisionPolygon2D.new()
@@ -281,6 +288,7 @@ func _on_editor_live_projection(_result, response_code, _headers, body):
             "thing_id": thing_id,
             "node": node,
             "polygon": polygon,
+            "text_label": text_label,
             "area": area,
             "collision": collision,
             "interactive_events": interactive_events.duplicate(),
@@ -349,9 +357,9 @@ func _timeline_value(track, tick):
         else:
             tick = first_tick + fposmod(tick - first_tick, span)
     if tick <= float(keyframes[0].get("tick", 0)):
-        return float(keyframes[0].get("value", 0))
+        return keyframes[0].get("value", 0)
     if tick >= float(keyframes[keyframes.size() - 1].get("tick", 0)):
-        return float(keyframes[keyframes.size() - 1].get("value", 0))
+        return keyframes[keyframes.size() - 1].get("value", 0)
     for index in range(1, keyframes.size()):
         var right = keyframes[index]
         var left = keyframes[index - 1]
@@ -359,7 +367,7 @@ func _timeline_value(track, tick):
         var left_tick = float(left.get("tick", 0))
         if tick <= right_tick:
             if is_equal_approx(right_tick, left_tick):
-                return float(right.get("value", 0))
+                return right.get("value", 0)
             var ratio = (tick - left_tick) / (right_tick - left_tick)
             match str(track.get("easing", "linear")):
                 "ease-in":
@@ -370,8 +378,17 @@ func _timeline_value(track, tick):
                     ratio = ratio * ratio * (3.0 - 2.0 * ratio)
                 "hold":
                     ratio = 0.0 if ratio < 1.0 else 1.0
+            if track.get("property") == "visual.fill":
+                var a = str(left.get("value"))
+                var b = str(right.get("value"))
+                var rgb = "#"
+                for offset in [1, 3, 5]:
+                    var av = a.substr(offset, 2).hex_to_int()
+                    var bv = b.substr(offset, 2).hex_to_int()
+                    rgb += "%02x" % int(floor(av + (bv - av) * ratio + 0.5))
+                return rgb
             return lerp(float(left.get("value", 0)), float(right.get("value", 0)), ratio)
-    return float(keyframes[keyframes.size() - 1].get("value", 0))
+    return keyframes[keyframes.size() - 1].get("value", 0)
 
 
 func _apply_binding_visual(binding, visual):
@@ -390,6 +407,16 @@ func _apply_binding_visual(binding, visual):
     var colour = Color.from_string(str(visual.get("fill", "#5b7cfa")), Color.WHITE)
     colour.a = clamp(float(visual.get("opacity", 1.0)), 0.0, 1.0)
     polygon.color = colour
+    var text_label = binding["text_label"]
+    var is_text = visual.get("shape") == "text"
+    polygon.visible = not is_text
+    text_label.visible = is_text
+    if is_text:
+        text_label.text = str(visual.get("text", ""))
+        text_label.add_theme_font_size_override("font_size", int(visual.get("font_size", 24)))
+        text_label.add_theme_color_override("font_color", colour)
+        text_label.position = Vector2(-width / 2.0, -height / 2.0)
+        text_label.size = Vector2(width, height)
     binding["sample_visual"] = visual.duplicate(true)
 
 
@@ -594,6 +621,9 @@ func _semantic_live_sample(tick):
             "height": float(visual.get("height", 0)),
             "rotation": float(visual.get("rotation", 0)),
             "opacity": float(visual.get("opacity", 1.0)),
+            "fill": str(visual.get("fill", "")),
+            "shape": str(visual.get("shape", "")),
+            "text": _live_bindings[thing_id]["text_label"].text if _live_bindings[thing_id]["text_label"].visible else "",
         })
     return {
         "contract": "splashmx.editor-godot-play-sample/1",

@@ -20,6 +20,7 @@ const TIMELINE_LABELS = {
   "visual.width": "Width",
   "visual.height": "Height",
   "visual.opacity": "Opacity",
+  "visual.fill": "Colour",
 };
 let timelinePreviewTick = null;
 let timelinePreviewFrame = null;
@@ -112,8 +113,10 @@ function beginnerRuleFill(rule) {
   return typeof fill === "string" && /^#[0-9a-fA-F]{6}$/.test(fill) ? fill.toLowerCase() : DEFAULT_RULE_FILL;
 }
 function timelineValueAt(track, tick) {
+  const colour = track.property === "visual.fill";
+  const validValue = value => colour ? typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) : Number.isFinite(Number(value));
   const keyframes = Array.isArray(track?.keyframes)
-    ? track.keyframes.filter((row) => Number.isFinite(Number(row.tick)) && Number.isFinite(Number(row.value))).map((row) => ({ tick: Number(row.tick), value: Number(row.value) })).sort((a, b) => a.tick - b.tick)
+    ? track.keyframes.filter((row) => Number.isFinite(Number(row.tick)) && validValue(row.value)).map((row) => ({ tick: Number(row.tick), value: colour ? row.value.toLowerCase() : Number(row.value) })).sort((a, b) => a.tick - b.tick)
     : [];
   if (!keyframes.length) return null;
   const first = keyframes[0].tick, last = keyframes.at(-1).tick;
@@ -133,6 +136,10 @@ function timelineValueAt(track, tick) {
       else if (track.easing === "ease-out") ratio = 1 - (1 - ratio) ** 2;
       else if (track.easing === "smoothstep") ratio = ratio * ratio * (3 - 2 * ratio);
       else if (track.easing === "hold") ratio = ratio < 1 ? 0 : 1;
+      if (colour) return "#" + [1,3,5].map(offset => {
+        const a = parseInt(left.value.slice(offset,offset+2),16), b = parseInt(right.value.slice(offset,offset+2),16);
+        return Math.floor(a + (b-a)*ratio + 0.5).toString(16).padStart(2,"0");
+      }).join("");
       return left.value + (right.value - left.value) * ratio;
     }
   }
@@ -145,7 +152,7 @@ function displayVisualFor(thing, index = 0) {
     const property = String(track.property || "");
     if (!property.startsWith("visual.")) continue;
     const key = property.slice("visual.".length);
-    if (!(key in visual) || typeof visual[key] !== "number") continue;
+    if (!(key in visual) || (key !== "fill" && typeof visual[key] !== "number")) continue;
     const value = timelineValueAt(track, timelinePreviewTick);
     if (value !== null) visual[key] = value;
   }
@@ -314,7 +321,15 @@ function renderStage() {
 
     const label = document.createElement("span");
     label.className = "visual-label";
-    label.textContent = thing.label;
+    label.textContent = visual.shape === "text" ? (visual.text ?? "Text") : thing.label;
+    if (visual.shape === "text") {
+      node.style.background = "transparent";
+      label.style.background = "transparent";
+      label.style.padding = "0";
+      label.style.color = `rgba(${parseInt(rgb.slice(1,3),16)}, ${parseInt(rgb.slice(3,5),16)}, ${parseInt(rgb.slice(5,7),16)}, ${visual.opacity})`;
+      label.style.fontSize = `${visual.font_size || 24}px`;
+      label.style.maxWidth = "100%";
+    }
 
     const resize = document.createElement("span");
     resize.className = "resize-handle";
@@ -502,6 +517,8 @@ function renderProperties() {
   empty.hidden = true;
   $("#properties-selection").textContent = thing.label;
   for (const key of ["x", "y", "width", "height", "rotation", "layer", "opacity", "shape", "fill"]) form.elements[key].value = visual[key];
+  form.elements.text.value = visual.text ?? thing.label;
+  form.elements.font_size.value = String(visual.font_size ?? 24);
 }
 
 function renderLibrary() {
@@ -726,7 +743,7 @@ function visualKeyframeEditor(thing, track) {
     const valueLabel = document.createElement("label");
     valueLabel.textContent = "Value";
     const value = document.createElement("input");
-    value.name = "value"; value.type = "number"; value.step = "any";
+    value.name = "value"; value.type = track.property === "visual.fill" ? "color" : "number"; value.step = "any";
     value.required = true; value.value = String(frame.value);
     valueLabel.append(value);
     const erase = button("Remove keyframe", "remove-keyframe");
@@ -738,13 +755,13 @@ function visualKeyframeEditor(thing, track) {
   function readFrames() {
     return Array.from(rows.children, (row) => ({
       tick: row.querySelector('[name="tick"]').valueAsNumber,
-      value: row.querySelector('[name="value"]').valueAsNumber,
+      value: track.property === "visual.fill" ? row.querySelector('[name="value"]').value : row.querySelector('[name="value"]').valueAsNumber,
     }));
   }
   for (const frame of track.keyframes) appendFrame(frame);
   add.addEventListener("click", () => {
     const frames = readFrames().sort((a, b) => a.tick - b.tick);
-    if (frames.some((frame) => !Number.isFinite(frame.tick) || !Number.isFinite(frame.value))) {
+    if (frames.some((frame) => !Number.isFinite(frame.tick) || (track.property !== "visual.fill" && !Number.isFinite(frame.value)))) {
       return say("Complete the existing keyframes before adding another.", true);
     }
     const last = frames.at(-1);
@@ -808,12 +825,17 @@ function renderTimeline() {
   const thing = thingById(selectedIds()[0]);
   const tracks = timelineTracksFor(thing);
   const form = $("#timeline-form");
-  if (thing && !form.contains(document.activeElement)) {
+  if (thing && (!form.contains(document.activeElement) || document.activeElement === form.elements.property)) {
     const property = String(form.elements.property.value || "visual.x");
     const key = property.replace(/^visual\./, "");
     const index = state.canonical.things.findIndex((row) => row.thing_id === thing.thing_id);
     const base = visualFor(thing, Math.max(index, 0));
-    if (typeof base[key] === "number") {
+    const type = key === "fill" ? "color" : "number";
+    form.elements.start.type = type; form.elements.end.type = type;
+    if (key === "fill") {
+      form.elements.start.value = base.fill;
+      form.elements.end.value = "#ff5a5f";
+    } else if (typeof base[key] === "number") {
       form.elements.start.value = String(Math.round(base[key] * 100) / 100);
       form.elements.end.value = String(key === "opacity" ? (base[key] > 0.5 ? 0 : 1) : Math.round((base[key] + (key === "rotation" ? 90 : 100)) * 100) / 100);
     }
@@ -858,7 +880,7 @@ function renderTimeline() {
     row.append(info, line);
     if (Object.hasOwn(TIMELINE_LABELS, property) && typeof track.track_id === "string" &&
         keyframes.length >= 2 && keyframes.length <= 64 &&
-        keyframes.every((frame) => Number.isInteger(frame.tick) && frame.tick >= 0 && frame.tick <= 3600 && Number.isFinite(frame.value))) {
+        keyframes.every((frame) => Number.isInteger(frame.tick) && frame.tick >= 0 && frame.tick <= 3600 && (property === "visual.fill" ? typeof frame.value === "string" && /^#[0-9a-f]{6}$/i.test(frame.value) : Number.isFinite(frame.value)))) {
       row.append(visualKeyframeEditor(thing, track));
     }
     tracksRoot.append(row);
@@ -1131,8 +1153,8 @@ function render() {
   renderPeople();
 }
 
-$("#create-form").addEventListener("submit", async (event) => { event.preventDefault(); const data = new FormData(event.currentTarget); const index = state?.canonical.things.length || 0; const visual = { ...VISUAL_DEFAULTS, x: 64 + (index % 4) * 190, y: 64 + Math.floor(index / 4) * 130, shape: String(data.get("shape") || "rectangle") }; const payload = await act("createThing", { label: data.get("label") || "Thing", authored_state: { visual } }, "Added a visible Thing to the Stage."); if (payload.result) await act("select", { thing_ids: [payload.result] }, "Thing created and selected."); });
-$("#visual-properties").addEventListener("submit", async (event) => { event.preventDefault(); try { const thingId = selectedOne(); const form = new FormData(event.currentTarget); await commitVisual(thingId, { x: Number(form.get("x")), y: Number(form.get("y")), width: Number(form.get("width")), height: Number(form.get("height")), rotation: Number(form.get("rotation")), layer: Number(form.get("layer")), opacity: Number(form.get("opacity")), shape: String(form.get("shape")), fill: String(form.get("fill")) }, "Visual properties applied."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
+$("#create-form").addEventListener("submit", async (event) => { event.preventDefault(); const data = new FormData(event.currentTarget); const index = state?.canonical.things.length || 0; const visual = { ...VISUAL_DEFAULTS, x: 64 + (index % 4) * 190, y: 64 + Math.floor(index / 4) * 130, shape: String(data.get("shape") || "rectangle") }; if (visual.shape === "text") { visual.text = String(data.get("label") || "Text").slice(0,256); visual.font_size = 24; } const payload = await act("createThing", { label: data.get("label") || "Thing", authored_state: { visual } }, "Added a visible Thing to the Stage."); if (payload.result) await act("select", { thing_ids: [payload.result] }, "Thing created and selected."); });
+$("#visual-properties").addEventListener("submit", async (event) => { event.preventDefault(); try { const thingId = selectedOne(); const form = new FormData(event.currentTarget); await commitVisual(thingId, { x: Number(form.get("x")), y: Number(form.get("y")), width: Number(form.get("width")), height: Number(form.get("height")), rotation: Number(form.get("rotation")), layer: Number(form.get("layer")), opacity: Number(form.get("opacity")), shape: String(form.get("shape")), fill: String(form.get("fill")), ...(form.get("shape") === "text" ? {text: String(form.get("text")), font_size: Number(form.get("font_size"))} : {}) }, "Visual properties applied."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
 $("#layout-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -1302,7 +1324,7 @@ $("#cancel-connection-edit").addEventListener("click", () => {
   renderConnectionEndpointChoices();
   say("Connection edit cancelled.");
 });
-$("#timeline-form").addEventListener("submit", async (event) => { event.preventDefault(); try { cancelTimelinePreview(); const form = new FormData(event.currentTarget); const duration = Math.max(1, Math.min(3600, Number(form.get("duration")) || 60)); await act("addVisualTimeline", { thing_id: selectedOne(), property: String(form.get("property")), keyframes: [{ tick: 0, value: Number(form.get("start")) }, { tick: duration, value: Number(form.get("end")) }], easing: String(form.get("easing")), cycles: Number(form.get("cycles")) }, "Animation track added to the Timeline."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
+$("#timeline-form").addEventListener("submit", async (event) => { event.preventDefault(); try { cancelTimelinePreview(); const form = new FormData(event.currentTarget); const duration = Math.max(1, Math.min(3600, Number(form.get("duration")) || 60)); await act("addVisualTimeline", { thing_id: selectedOne(), property: String(form.get("property")), keyframes: [{ tick: 0, value: form.get("property") === "visual.fill" ? String(form.get("start")) : Number(form.get("start")) }, { tick: duration, value: form.get("property") === "visual.fill" ? String(form.get("end")) : Number(form.get("end")) }], easing: String(form.get("easing")), cycles: Number(form.get("cycles")) }, "Animation track added to the Timeline."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
 $("#timeline-form select[name=\"property\"]").addEventListener("change", () => renderTimeline());
 $("#timeline-scrubber").addEventListener("input", (event) => { cancelTimelinePreview({ restore: false }); applyTimelinePlayhead(Number(event.currentTarget.value)); });
 $("#timeline-preview").addEventListener("click", () => { if (!(state?.canonical?.things || []).some((thing) => timelineTracksFor(thing).length)) return say("Add an animation track before previewing.", true); startTimelinePreview(); });

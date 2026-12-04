@@ -104,7 +104,7 @@ def _generated_identity_counter(project) -> int:
 
 
 _VISUAL_FILL = re.compile(r"#[0-9A-Fa-f]{6}")
-_VISUAL_SHAPES = {"rectangle", "ellipse"}
+_VISUAL_SHAPES = {"rectangle", "ellipse", "text"}
 POINTER_CLICK_EVENT = "pointer_click"
 VISUAL_FILL_RULE_KIND = "visual-fill"
 CLICKED_PORT_ID = PortId("clicked")
@@ -145,6 +145,8 @@ _VISUAL_DEFAULTS = {
     "opacity": 1.0,
     "shape": "rectangle",
     "fill": "#5b7cfa",
+    "text": "Text",
+    "font_size": 24,
 }
 
 
@@ -171,9 +173,18 @@ def _normalise_visual_state(value: Mapping[str, Any], *, base: Mapping[str, Any]
     shape = merged["shape"]
     fill = merged["fill"]
     if shape not in _VISUAL_SHAPES:
-        raise AuthoringError("authoring.invalid_visual", "Choose rectangle or ellipse.")
+        raise AuthoringError("authoring.invalid_visual", "Choose rectangle, ellipse or text.")
     if not isinstance(fill, str) or _VISUAL_FILL.fullmatch(fill) is None:
         raise AuthoringError("authoring.invalid_visual", "Fill must be a six-digit colour such as #5b7cfa.")
+    extra = {}
+    if shape == "text":
+        content = merged["text"]
+        if not isinstance(content, str) or len(content) > 256 or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in content):
+            raise AuthoringError("authoring.invalid_visual", "Text must contain at most 256 printable characters on one line.")
+        size = _visual_number(merged["font_size"], "Font size", minimum=8, maximum=96)
+        if not size.is_integer():
+            raise AuthoringError("authoring.invalid_visual", "Choose a whole-number font size.")
+        extra = {"text": content, "font_size": int(size)}
     return {
         "x": _visual_number(merged["x"], "X position", minimum=-10000, maximum=10000),
         "y": _visual_number(merged["y"], "Y position", minimum=-10000, maximum=10000),
@@ -184,6 +195,7 @@ def _normalise_visual_state(value: Mapping[str, Any], *, base: Mapping[str, Any]
         "opacity": _visual_number(merged["opacity"], "Opacity", minimum=0, maximum=1),
         "shape": shape,
         "fill": fill.lower(),
+        **extra,
     }
 
 
@@ -568,7 +580,7 @@ class AuthoringSession:
             raise AuthoringError("authoring.invalid_duplicate", "Repair the source animation before duplicating.")
         for row in tracks:
             if not isinstance(row, dict) or row.get("property") not in {
-                "visual.x", "visual.y", "visual.width", "visual.height", "visual.rotation", "visual.opacity",
+                "visual.x", "visual.y", "visual.width", "visual.height", "visual.rotation", "visual.opacity", "visual.fill",
             } or not set(row).issubset({"track_id", "target_thing_id", "property", "keyframes", "easing", "cycles"}):
                 raise AuthoringError("authoring.invalid_duplicate", "Duplicate supports ordinary visual tracks only.")
             frames = row.get("keyframes", ())
@@ -1171,7 +1183,7 @@ class AuthoringSession:
         limits = {
             "visual.x": (-10000, 10000), "visual.y": (-10000, 10000),
             "visual.width": (12, 4096), "visual.height": (12, 4096),
-            "visual.rotation": (-3600, 3600), "visual.opacity": (0, 1),
+            "visual.rotation": (-3600, 3600), "visual.opacity": (0, 1), "visual.fill": (0, 0),
         }
         tid = thing_id if isinstance(thing_id, ThingId) else ThingId(thing_id)
         thing = self.document.things.get(tid)
@@ -1223,7 +1235,13 @@ class AuthoringSession:
                 tick = _visual_number(frame["tick"], "Keyframe tick", minimum=0, maximum=3600)
                 if not tick.is_integer() or tick <= previous:
                     raise AuthoringError("authoring.invalid_timeline", "Use distinct, increasing whole-number ticks.")
-                value = _visual_number(frame["value"], "Keyframe value", minimum=lower, maximum=upper)
+                if property_name == "visual.fill":
+                    value = frame["value"]
+                    if not isinstance(value, str) or _VISUAL_FILL.fullmatch(value) is None:
+                        raise AuthoringError("authoring.invalid_timeline", "Colour keys must be six-digit RGB colours.")
+                    value = value.lower()
+                else:
+                    value = _visual_number(frame["value"], "Keyframe value", minimum=lower, maximum=upper)
                 clean.append({"tick": tick, "value": value})
                 previous = tick
             easing = "linear" if easing is None else easing

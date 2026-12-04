@@ -72,8 +72,11 @@ def main() -> None:
         require(word in ordinary_copy, f"ordinary browser surface missing author vocabulary: {word}")
 
     app = APP.read_text(encoding="utf-8")
-    for action in ("createThing", "group", "makeReusable", "attachRule", "attachBehaviour", "connect", "timeline", "importAsset"):
+    for action in ("createThing", "group", "makeReusable", "attachRule", "attachBehaviour", "connect", "addVisualTimeline", "updateVisualTimeline", "removeVisualTimeline", "importAsset"):
         require(f'"{action}"' in app, f"browser application missing action projection {action}")
+    server = (ROOT / "src" / "splashmx" / "editor" / "browser_server.py").read_text(encoding="utf-8")
+    for action in ("timeline", "addVisualTimeline", "updateVisualTimeline", "removeVisualTimeline"):
+        require(f'action == "{action}"' in server, f"browser bridge lost Timeline action {action}")
     require("window.splashmxState" in app, "browser campaign state probe missing")
 
     doc = DOC.read_text(encoding="utf-8")

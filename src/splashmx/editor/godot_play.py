@@ -25,6 +25,7 @@ VISUAL_PROPERTIES = frozenset({
     "visual.width",
     "visual.height",
     "visual.opacity",
+    "visual.fill",
 })
 _MAX_THINGS = 10_000
 _MAX_TRACKS = 4_096
@@ -56,12 +57,12 @@ def _visual(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         _fail("godot_play.invalid_visual", "visual authored state must be an object")
     required = {"x", "y", "width", "height", "rotation", "shape", "fill"}
-    allowed = required | {"layer", "opacity"}
+    allowed = required | {"layer", "opacity", "text", "font_size"}
     if not required.issubset(set(value)) or not set(value).issubset(allowed):
         _fail("godot_play.invalid_visual", "visual authored state fields are invalid")
     shape = value["shape"]
     fill = value["fill"]
-    if shape not in {"rectangle", "ellipse"}:
+    if shape not in {"rectangle", "ellipse", "text"}:
         _fail("godot_play.invalid_visual", "unsupported visual shape")
     if (
         not isinstance(fill, str)
@@ -77,6 +78,16 @@ def _visual(value: Any) -> dict[str, Any] | None:
         _fail("godot_play.invalid_visual", "opacity must be between zero and one")
     if width < 12 or height < 12:
         _fail("godot_play.invalid_visual", "visual size is below the supported minimum")
+    extra = {}
+    if shape == "text":
+        content = value.get("text")
+        size = _number(value.get("font_size"), "font size")
+        if (not isinstance(content, str) or len(content) > 256 or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in content)
+            or not size.is_integer() or not 8 <= size <= 96):
+            _fail("godot_play.invalid_visual", "text content or font size outside the supported range")
+        extra = {"text": content, "font_size": int(size)}
+    elif "text" in value or "font_size" in value:
+        _fail("godot_play.invalid_visual", "text fields require the text shape")
     return {
         "x": _number(value["x"], "x"),
         "y": _number(value["y"], "y"),
@@ -87,6 +98,7 @@ def _visual(value: Any) -> dict[str, Any] | None:
         "opacity": opacity,
         "shape": shape,
         "fill": fill.lower(),
+        **extra,
     }
 
 
@@ -111,13 +123,20 @@ def _tracks(value: Any, thing_id: str) -> list[dict[str, Any]]:
         keyframes = track.get("keyframes")
         if not isinstance(keyframes, (list, tuple)) or not keyframes or len(keyframes) > _MAX_KEYFRAMES:
             _fail("godot_play.invalid_timeline", "visual Timeline keyframes are invalid or too large")
-        clean: list[dict[str, float]] = []
+        clean: list[dict[str, Any]] = []
         prior_tick = -1.0
         for frame in keyframes:
             if not isinstance(frame, Mapping):
                 _fail("godot_play.invalid_timeline", "Timeline keyframe must be an object")
             tick = _number(frame.get("tick"), "Timeline tick")
-            value_number = _number(frame.get("value"), "Timeline value")
+            if prop == "visual.fill":
+                value_number = frame.get("value")
+                if (not isinstance(value_number, str) or len(value_number) != 7 or not value_number.startswith("#")
+                    or any(ch not in "0123456789abcdefABCDEF" for ch in value_number[1:])):
+                    _fail("godot_play.invalid_timeline", "colour keyframes must be six-digit RGB")
+                value_number = value_number.lower()
+            else:
+                value_number = _number(frame.get("value"), "Timeline value")
             if prop == "visual.opacity" and not 0 <= value_number <= 1:
                 _fail("godot_play.invalid_timeline", "opacity keyframes must be between zero and one")
             if tick < 0 or tick < prior_tick:

@@ -60,7 +60,7 @@ try {
   evidence.checks.runtime_advertised = true;
 
   await page.locator("#new-label").fill("Godot Sprite");
-  await page.locator("#new-shape").selectOption("rectangle");
+  await page.locator("#new-shape").selectOption("text");
   await page.getByTestId("create-thing").click();
   state = await waitForState(page, (value) => value.canonical.things.length === 1 && value.editor.selection.length === 1, "visual Thing creation");
   const thing = state.canonical.things[0];
@@ -97,6 +97,12 @@ try {
   await page.locator('#timeline-form select[name="easing"]').selectOption("ease-in");
   await page.getByTestId("add-timeline").click();
   state = await waitForState(page, (value) => value.canonical.things[0].authored_state.timeline_tracks.length === 2, "eased opacity track");
+  await page.locator('#timeline-form select[name="property"]').selectOption("visual.fill");
+  await page.locator('#timeline-form input[name="start"]').fill("#000000");
+  await page.locator('#timeline-form input[name="end"]').fill("#ffffff");
+  await page.locator('#timeline-form select[name="easing"]').selectOption("linear");
+  await page.getByTestId("add-timeline").click();
+  state = await waitForState(page, value => value.canonical.things[0].authored_state.timeline_tracks.length === 3, "colour track");
   const authoredRevision = state.canonical.project_revision_id;
   const authoredVisual = structuredClone(state.canonical.things[0].authored_state.visual);
   evidence.authored = {
@@ -151,6 +157,12 @@ try {
   assert(closeEnough(start.things[0].opacity, 0.2));
   assert(closeEnough(midpoint.things[0].opacity, 0.4));
   assert(closeEnough(end.things[0].opacity, 1));
+  assert.equal(start.things[0].fill, "#000000");
+  assert.equal(midpoint.things[0].fill, "#808080");
+  assert.equal(end.things[0].fill, "#ffffff");
+  assert.equal(midpoint.things[0].shape, "text");
+  assert.equal(midpoint.things[0].text, "Godot Sprite");
+  evidence.checks.godot_text_and_rgb_interpolation = true;
   evidence.checks.godot_eased_opacity_track = true;
   evidence.checks.godot_timeline_start_mid_end = true;
 
@@ -170,7 +182,7 @@ try {
   state=await waitForState(page,value=>value.canonical.things.length===2,"duplicate visual");
   const copy=state.canonical.things.find(row=>row.thing_id!==thingId);
   assert.equal(copy.authored_state.visual.x,authoredVisual.x+24);
-  assert.equal(copy.authored_state.timeline_tracks.length,2);
+  assert.equal(copy.authored_state.timeline_tracks.length,3);
   assert(copy.authored_state.timeline_tracks.every(track=>track.target_thing_id===copy.thing_id));
   assert.equal(copy.behaviours.length,0);
   evidence.checks.ordinary_visual_duplication=true;
