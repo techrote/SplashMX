@@ -252,14 +252,28 @@ class SMX051FVisualConnectionTests(unittest.TestCase):
 
 
 class RenaissanceNamedActionsTests(unittest.TestCase):
+    def test_mixed_advanced_multi_attachment_still_requires_explicit_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = AuthoringSession.blank("ren-order-refusal")
+            target = session.create_thing(label="Target", authored_state={"visual": dict(BASE_VISUAL)})
+            session.attach_visual_rule(target, fill="#22cc88")
+            session.attach_behaviour(target)
+            runtime = BrowserRuntimeSession(session, Path(tmp) / "project.sqlite3")
+            with self.assertRaises(BrowserRuntimeError) as caught:
+                runtime.play()
+            self.assertEqual(caught.exception.code, "execution.attachment_order_required")
+            self.assertFalse(runtime.playing)
+
     def test_connections_select_only_the_exact_command_attachment(self):
         with tempfile.TemporaryDirectory() as tmp:
             session = AuthoringSession.blank("ren-exact-handler")
             source = session.create_thing(label="Control", authored_state={"visual": dict(BASE_VISUAL)})
             target = session.create_thing(label="Target", authored_state={"visual": {**BASE_VISUAL, "x": 300}})
-            session.attach_visual_rule(target, fill="#22cc88")
-            fade = session.set_visual_action_rule(target, kind="visual-opacity", values={"opacity": 0.35})
+            # Deliberately author in the reverse semantic order; IDs and map
+            # iteration must not determine execution order after reload.
             move = session.set_visual_action_rule(target, kind="visual-position", values={"x": 220, "y": 140})
+            fade = session.set_visual_action_rule(target, kind="visual-opacity", values={"opacity": 0.35})
+            colour = session.attach_visual_rule(target, fill="#22cc88")
             self.assertEqual(session.set_visual_action_rule(target, kind="visual-opacity",
                 values={"opacity": 0.5}, attachment_id=str(fade)), fade)
             before = session.project
@@ -273,6 +287,7 @@ class RenaissanceNamedActionsTests(unittest.TestCase):
             runtime.reload()
             authored = runtime.authoring.project
             runtime.play()
+            self.assertEqual(runtime.world.runtime.attachment_order[target], (colour, fade, move))
             self.assertEqual(runtime.dispatch_pointer_event(source), [target])
             public = runtime.world.runtime.states[target].public_state
             self.assertEqual(public["visual.opacity"], 0.5)

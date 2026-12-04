@@ -9,9 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
-from splashmx.canonical.core import PortDirection, PortKind, ThingId
+from splashmx.canonical.core import BehaviourAttachmentId, PortDirection, PortKind, ThingId
 from splashmx.canonical.serialization import SerializationError, deserialize_project, serialize_project
 from splashmx.distribution.runtime import DistributionError, export_recovery_archive, import_recovery_archive
 from splashmx.editor.authoring import (
@@ -19,6 +19,8 @@ from splashmx.editor.authoring import (
     AuthoringSession,
     CHANGE_COLOUR_PORT_ID,
     CLICKED_PORT_ID,
+    SET_OPACITY_PORT_ID,
+    MOVE_TO_PORT_ID,
     POINTER_CLICK_EVENT,
     VISUAL_FILL_RULE_KIND,
     VISUAL_COMMANDS,
@@ -128,6 +130,37 @@ def rebuild_program_catalog(session: AuthoringSession) -> dict[str, IRProgram]:
     return programs
 
 
+def ordinary_visual_attachment_order(session: AuthoringSession) -> dict[ThingId, tuple[BehaviourAttachmentId, ...]]:
+    """Explicit semantic order for disjoint ordinary visual writes only.
+
+    The named vocabulary orders colour, opacity, then position. This is not
+    ID order, insertion order or a fallback for advanced mixed behaviours.
+    The core runtime still refuses any other unordered multi-attachment Thing.
+    """
+    order = {}
+    slots = ((CHANGE_COLOUR_PORT_ID, ("visual.fill",)),
+             (SET_OPACITY_PORT_ID, ("visual.opacity",)),
+             (MOVE_TO_PORT_ID, ("visual.x", "visual.y")))
+    for tid, thing in session.document.things.items():
+        if thing.tombstoned or len(thing.behaviours) <= 1:
+            continue
+        selected = []
+        for port, fields in slots:
+            attachment = visual_rule_for_port(thing, port)
+            if attachment is None:
+                continue
+            actions = attachment.authored_config.get("actions")
+            if (not isinstance(actions, (list, tuple)) or len(actions) != len(fields)
+                or any(not isinstance(row, Mapping) or set(row) != {"action", "key", "value"}
+                       or row["action"] != "set_public" or row["key"] != key
+                       for row, key in zip(actions, fields))):
+                break
+            selected.append(attachment.attachment_id)
+        if len(selected) == len(thing.behaviours) and set(selected) == set(thing.behaviours):
+            order[tid] = tuple(selected)
+    return order
+
+
 StoreFactory = Callable[[str | Path], SQLiteProjectStore]
 
 
@@ -188,6 +221,7 @@ class BrowserRuntimeSession:
             candidate = WorldRuntime.create(
                 self.authoring.document,
                 programs,
+                attachment_order=ordinary_visual_attachment_order(self.authoring),
                 budgets=self.budgets,
                 seed=self.seed,
             )
