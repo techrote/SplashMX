@@ -290,8 +290,11 @@ func _on_editor_live_projection(_result, response_code, _headers, body):
         }
         _live_bindings[thing_id] = binding
         for track in tracks:
-            for keyframe in track.get("keyframes", []):
-                _live_max_tick = max(_live_max_tick, float(keyframe.get("tick", 0)))
+            var keys = track.get("keyframes", [])
+            if not keys.is_empty():
+                var first_tick = float(keys[0].get("tick", 0))
+                var last_tick = float(keys[keys.size() - 1].get("tick", 0))
+                _live_max_tick = max(_live_max_tick, first_tick + (last_tick - first_tick) * int(track.get("cycles", 1)))
 
     _apply_editor_live_tick(0.0)
 
@@ -335,6 +338,15 @@ func _timeline_value(track, tick):
     var keyframes = track.get("keyframes", [])
     if keyframes.is_empty():
         return null
+    var first_tick = float(keyframes[0].get("tick", 0))
+    var final_tick = float(keyframes[keyframes.size() - 1].get("tick", 0))
+    var span = final_tick - first_tick
+    var cycles = int(track.get("cycles", 1))
+    if cycles > 1 and span > 0.0 and tick > first_tick:
+        if tick >= first_tick + span * cycles:
+            tick = final_tick
+        else:
+            tick = first_tick + fposmod(tick - first_tick, span)
     if tick <= float(keyframes[0].get("tick", 0)):
         return float(keyframes[0].get("value", 0))
     if tick >= float(keyframes[keyframes.size() - 1].get("tick", 0)):
@@ -348,6 +360,15 @@ func _timeline_value(track, tick):
             if is_equal_approx(right_tick, left_tick):
                 return float(right.get("value", 0))
             var ratio = (tick - left_tick) / (right_tick - left_tick)
+            match str(track.get("easing", "linear")):
+                "ease-in":
+                    ratio = ratio * ratio
+                "ease-out":
+                    ratio = 1.0 - (1.0 - ratio) * (1.0 - ratio)
+                "smoothstep":
+                    ratio = ratio * ratio * (3.0 - 2.0 * ratio)
+                "hold":
+                    ratio = 0.0 if ratio < 1.0 else 1.0
             return lerp(float(left.get("value", 0)), float(right.get("value", 0)), ratio)
     return float(keyframes[keyframes.size() - 1].get("value", 0))
 
@@ -365,7 +386,9 @@ func _apply_binding_visual(binding, visual):
     var points = _shape_polygon(visual.get("shape", "rectangle"), width, height)
     polygon.polygon = points
     binding["collision"].polygon = points
-    polygon.color = Color.from_string(str(visual.get("fill", "#5b7cfa")), Color.WHITE)
+    var colour = Color.from_string(str(visual.get("fill", "#5b7cfa")), Color.WHITE)
+    colour.a = clamp(float(visual.get("opacity", 1.0)), 0.0, 1.0)
+    polygon.color = colour
     binding["sample_visual"] = visual.duplicate(true)
 
 
@@ -416,6 +439,8 @@ func _on_editor_live_surface_input(event):
             continue
         var node = binding["node"]
         var visual = binding["sample_visual"]
+        if float(visual.get("opacity", 1.0)) <= 0.0:
+            continue
         var width = max(12.0, float(visual.get("width", 12)))
         var height = max(12.0, float(visual.get("height", 12)))
         var local_point = node.to_local(canvas_point)
@@ -556,6 +581,7 @@ func _semantic_live_sample(tick):
             "width": float(visual.get("width", 0)),
             "height": float(visual.get("height", 0)),
             "rotation": float(visual.get("rotation", 0)),
+            "opacity": float(visual.get("opacity", 1.0)),
         })
     return {
         "contract": "splashmx.editor-godot-play-sample/1",

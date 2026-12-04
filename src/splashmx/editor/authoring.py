@@ -81,6 +81,7 @@ CLICKED_PORT_ID = PortId("clicked")
 CHANGE_COLOUR_PORT_ID = PortId("change-colour")
 CLICKED_PORT_NAME = "Clicked"
 CHANGE_COLOUR_PORT_NAME = "Change colour"
+VISUAL_EASINGS = frozenset({"linear", "ease-in", "ease-out", "smoothstep", "hold"})
 _VISUAL_DEFAULTS = {
     "x": 64.0,
     "y": 64.0,
@@ -88,6 +89,7 @@ _VISUAL_DEFAULTS = {
     "height": 100.0,
     "rotation": 0.0,
     "layer": 0.0,
+    "opacity": 1.0,
     "shape": "rectangle",
     "fill": "#5b7cfa",
 }
@@ -126,6 +128,7 @@ def _normalise_visual_state(value: Mapping[str, Any], *, base: Mapping[str, Any]
         "height": _visual_number(merged["height"], "Height", minimum=12, maximum=4096),
         "rotation": _visual_number(merged["rotation"], "Rotation", minimum=-3600, maximum=3600),
         "layer": _visual_number(merged["layer"], "Layer", minimum=-1000, maximum=1000),
+        "opacity": _visual_number(merged["opacity"], "Opacity", minimum=0, maximum=1),
         "shape": shape,
         "fill": fill.lower(),
     }
@@ -495,6 +498,40 @@ class AuthoringSession:
         if operations:
             self._commit(*operations)
         return tuple(ids)
+
+    def duplicate_visual_thing(self, thing_id: str | ThingId) -> ThingId:
+        """Copy appearance and ordinary animation as a new standalone Thing."""
+        tid = thing_id if isinstance(thing_id, ThingId) else ThingId(thing_id)
+        thing = self.document.things.get(tid)
+        if thing is None or thing.tombstoned or not isinstance(thing.authored_state.get("visual"), Mapping):
+            raise AuthoringError("authoring.invalid_duplicate", "Select one concrete visual Thing.")
+        _, children = self._active_containment()
+        if children.get(tid) or set(thing.authored_state) - {"visual", "timeline_tracks"}:
+            raise AuthoringError("authoring.invalid_duplicate", "Duplicate supports ordinary visual and animation state only.")
+        new_id = ThingId(self.allocate_id("thing"))
+        state, _ = self._translate_concrete_state(tid, 24.0, 24.0)
+        tracks = state.get("timeline_tracks", ())
+        if not isinstance(tracks, (list, tuple)):
+            raise AuthoringError("authoring.invalid_duplicate", "Repair the source animation before duplicating.")
+        for row in tracks:
+            if not isinstance(row, dict) or row.get("property") not in {
+                "visual.x", "visual.y", "visual.width", "visual.height", "visual.rotation", "visual.opacity",
+            } or not set(row).issubset({"track_id", "target_thing_id", "property", "keyframes", "easing", "cycles"}):
+                raise AuthoringError("authoring.invalid_duplicate", "Duplicate supports ordinary visual tracks only.")
+            frames = row.get("keyframes", ())
+            if not isinstance(frames, (list, tuple)) or any(not isinstance(frame, Mapping) or set(frame) != {"tick", "value"} for frame in frames):
+                raise AuthoringError("authoring.invalid_duplicate", "Repair the source animation before duplicating.")
+            row["track_id"] = self.allocate_id("track")
+            row["target_thing_id"] = str(new_id)
+            if row["property"] in {"visual.x", "visual.y"}:
+                for frame in frames:
+                    _visual_number(frame.get("value"), "Position keyframe", minimum=-10000, maximum=10000)
+        # Rules, graph edges, containment and Definition lineage are deliberately
+        # not copied; the author can wire the independent new Thing explicitly.
+        clicked = PortRecord(CLICKED_PORT_ID, CLICKED_PORT_NAME, PortKind.EVENT, PortDirection.OUT)
+        self._commit(AddThing(ThingRecord(new_id, thing.label + " copy", state, {CLICKED_PORT_ID: clicked})))
+        self.editor.selection = {new_id}
+        return new_id
 
     def make_reusable(self, root_id: str | ThingId, *, definition_id: str | None = None) -> DefinitionId:
         root = root_id if isinstance(root_id, ThingId) else ThingId(root_id)
@@ -1006,17 +1043,18 @@ class AuthoringSession:
         self, thing_id: str | ThingId, *, property_name: str | None = None,
         keyframes: Sequence[Mapping[str, Any]] | None = None,
         track_id: str | None = None, remove: bool = False,
+        easing: str | None = None, cycles: int | None = None,
     ) -> str:
         """Publish a bounded ordinary visual track, preserving its identity on edit.
 
         The existing general Timeline API is retained for historical content.
-        This method only admits the five numeric properties already implemented
-        in both the editor preview and the real Godot target.
+        The ordinary vocabulary shares numeric visual properties and bounded interpolation
+        semantics with editor preview and the real Godot target.
         """
         limits = {
             "visual.x": (-10000, 10000), "visual.y": (-10000, 10000),
             "visual.width": (12, 4096), "visual.height": (12, 4096),
-            "visual.rotation": (-3600, 3600),
+            "visual.rotation": (-3600, 3600), "visual.opacity": (0, 1),
         }
         tid = thing_id if isinstance(thing_id, ThingId) else ThingId(thing_id)
         thing = self.document.things.get(tid)
@@ -1037,13 +1075,17 @@ class AuthoringSession:
             if old.get("property") not in limits or old.get("target_thing_id") != str(tid):
                 raise AuthoringError("authoring.invalid_timeline", "This is not an ordinary visual animation track.")
             if not remove and (
-                set(old) != {"track_id", "target_thing_id", "property", "keyframes"}
+                not set(old).issubset({"track_id", "target_thing_id", "property", "keyframes", "easing", "cycles"})
                 or any(not isinstance(frame, Mapping) or set(frame) != {"tick", "value"} for frame in old.get("keyframes", ()))
             ):
                 raise AuthoringError("authoring.invalid_timeline", "This track contains advanced data that cannot be edited here.")
             if property_name is not None and property_name != old["property"]:
                 raise AuthoringError("authoring.invalid_timeline", "An existing track keeps its property.")
             property_name = old["property"]
+            if easing is None:
+                easing = old.get("easing", "linear")
+            if cycles is None:
+                cycles = old.get("cycles", 1)
         if remove:
             if index is None:
                 raise AuthoringError("authoring.invalid_timeline", "Choose the track to remove.")
@@ -1067,11 +1109,23 @@ class AuthoringSession:
                 value = _visual_number(frame["value"], "Keyframe value", minimum=lower, maximum=upper)
                 clean.append({"tick": tick, "value": value})
                 previous = tick
+            easing = "linear" if easing is None else easing
+            cycles = 1 if cycles is None else cycles
+            if not isinstance(easing, str) or easing not in VISUAL_EASINGS:
+                raise AuthoringError("authoring.invalid_timeline", "Choose a supported interpolation.")
+            if isinstance(cycles, bool) or not isinstance(cycles, int) or not 1 <= cycles <= 8:
+                raise AuthoringError("authoring.invalid_timeline", "Choose 1 to 8 animation cycles.")
+            if clean[0]["tick"] + cycles * (clean[-1]["tick"] - clean[0]["tick"]) > 3600:
+                raise AuthoringError("authoring.invalid_timeline", "Repeated animation must finish by tick 3600.")
             if index is None:
                 if len(tracks) >= 4096:
                     raise AuthoringError("authoring.invalid_timeline", "This Thing has reached the supported track limit.")
                 track_id = self.allocate_id("track")
             row = {"track_id": track_id, "target_thing_id": str(tid), "property": property_name, "keyframes": clean}
+            if easing != "linear":
+                row["easing"] = easing
+            if cycles != 1:
+                row["cycles"] = cycles
             if index is None:
                 tracks.append(row)
             else:

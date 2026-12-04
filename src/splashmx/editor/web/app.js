@@ -10,7 +10,7 @@ async function act(action, data = {}, success = "Change applied.") { try { const
 function selectedIds() { return state ? state.editor.selection : []; }
 function selectedOne() { const selected = selectedIds(); if (selected.length !== 1) throw new Error("Select exactly one Thing for this action."); return selected[0]; }
 
-const VISUAL_DEFAULTS = { x: 64, y: 64, width: 160, height: 100, rotation: 0, layer: 0, shape: "rectangle", fill: "#5b7cfa" };
+const VISUAL_DEFAULTS = { x: 64, y: 64, width: 160, height: 100, rotation: 0, layer: 0, opacity: 1, shape: "rectangle", fill: "#5b7cfa" };
 let stageZoom = 1;
 const DEFAULT_RULE_FILL = "#ff5a5f";
 const TIMELINE_LABELS = {
@@ -19,6 +19,7 @@ const TIMELINE_LABELS = {
   "visual.rotation": "Rotation",
   "visual.width": "Width",
   "visual.height": "Height",
+  "visual.opacity": "Opacity",
 };
 let timelinePreviewTick = null;
 let timelinePreviewFrame = null;
@@ -115,6 +116,11 @@ function timelineValueAt(track, tick) {
     ? track.keyframes.filter((row) => Number.isFinite(Number(row.tick)) && Number.isFinite(Number(row.value))).map((row) => ({ tick: Number(row.tick), value: Number(row.value) })).sort((a, b) => a.tick - b.tick)
     : [];
   if (!keyframes.length) return null;
+  const first = keyframes[0].tick, last = keyframes.at(-1).tick;
+  const cycles = Number(track.cycles || 1), span = last - first;
+  if (cycles > 1 && span > 0 && tick > first) {
+    tick = tick >= first + span * cycles ? last : first + ((tick - first) % span);
+  }
   if (tick <= keyframes[0].tick) return keyframes[0].value;
   if (tick >= keyframes[keyframes.length - 1].tick) return keyframes[keyframes.length - 1].value;
   for (let index = 1; index < keyframes.length; index += 1) {
@@ -122,7 +128,11 @@ function timelineValueAt(track, tick) {
     const left = keyframes[index - 1];
     if (tick <= right.tick) {
       if (right.tick === left.tick) return right.value;
-      const ratio = (tick - left.tick) / (right.tick - left.tick);
+      let ratio = (tick - left.tick) / (right.tick - left.tick);
+      if (track.easing === "ease-in") ratio *= ratio;
+      else if (track.easing === "ease-out") ratio = 1 - (1 - ratio) ** 2;
+      else if (track.easing === "smoothstep") ratio = ratio * ratio * (3 - 2 * ratio);
+      else if (track.easing === "hold") ratio = ratio < 1 ? 0 : 1;
       return left.value + (right.value - left.value) * ratio;
     }
   }
@@ -145,9 +155,10 @@ function timelineMaxTick() {
   let maximum = 60;
   for (const thing of state?.canonical?.things || []) {
     for (const track of timelineTracksFor(thing)) {
-      for (const keyframe of track.keyframes || []) {
-        const tick = Number(keyframe.tick);
-        if (Number.isFinite(tick)) maximum = Math.max(maximum, tick);
+      const ticks = (track.keyframes || []).map(frame => Number(frame.tick)).filter(Number.isFinite);
+      if (ticks.length) {
+        const first = Math.min(...ticks), last = Math.max(...ticks);
+        maximum = Math.max(maximum, first + (last - first) * Number(track.cycles || 1));
       }
     }
   }
@@ -284,7 +295,8 @@ function renderStage() {
     node.style.top = `${visual.y}px`;
     node.style.width = `${visual.width}px`;
     node.style.height = `${visual.height}px`;
-    node.style.background = visual.fill;
+    const rgb = /^#[0-9a-f]{6}$/i.test(visual.fill) ? visual.fill : "#5b7cfa";
+    node.style.background = `rgba(${parseInt(rgb.slice(1,3),16)}, ${parseInt(rgb.slice(3,5),16)}, ${parseInt(rgb.slice(5,7),16)}, ${visual.opacity})`;
     node.style.zIndex = String(10000 + Number(visual.layer || 0));
     node.style.transform = `rotate(${visual.rotation}deg)`;
 
@@ -489,7 +501,7 @@ function renderProperties() {
   form.hidden = false;
   empty.hidden = true;
   $("#properties-selection").textContent = thing.label;
-  for (const key of ["x", "y", "width", "height", "rotation", "layer", "shape", "fill"]) form.elements[key].value = visual[key];
+  for (const key of ["x", "y", "width", "height", "rotation", "layer", "opacity", "shape", "fill"]) form.elements[key].value = visual[key];
 }
 
 function renderLibrary() {
@@ -653,6 +665,21 @@ function visualKeyframeEditor(thing, track) {
   const save = button("Save keyframes", "save-keyframes");
   save.type = "submit";
   const remove = button("Remove track", "remove-timeline-track");
+  const easingLabel = document.createElement("label");
+  easingLabel.textContent = "Interpolation";
+  const easing = document.createElement("select");
+  easing.name = "easing";
+  for (const [value,label] of [["linear","Linear"],["ease-in","Ease in"],["ease-out","Ease out"],["smoothstep","Ease in/out"],["hold","Hold / step"]]) {
+    const option = document.createElement("option"); option.value = value; option.textContent = label; easing.append(option);
+  }
+  easing.value = track.easing || "linear";
+  easingLabel.append(easing);
+  const cyclesLabel = document.createElement("label");
+  cyclesLabel.textContent = "Cycles";
+  const cycles = document.createElement("input");
+  cycles.type = "number"; cycles.name = "cycles"; cycles.min = "1"; cycles.max = "8"; cycles.step = "1"; cycles.required = true;
+  cycles.value = String(track.cycles || 1);
+  cyclesLabel.append(cycles);
   function updateButtons() {
     add.disabled = rows.children.length >= 64;
     for (const control of rows.querySelectorAll('button[data-testid="remove-keyframe"]')) {
@@ -706,7 +733,7 @@ function visualKeyframeEditor(thing, track) {
     try {
       cancelTimelinePreview();
       await act("updateVisualTimeline", { thing_id: thing.thing_id, track_id: track.track_id,
-        keyframes: readFrames().sort((a, b) => a.tick - b.tick) }, "Animation keyframes saved.");
+        keyframes: readFrames().sort((a, b) => a.tick - b.tick), easing: easing.value, cycles: cycles.valueAsNumber }, "Animation keyframes saved.");
     } catch (error) { say(error.message, true); }
   });
   remove.addEventListener("click", async () => {
@@ -718,7 +745,7 @@ function visualKeyframeEditor(thing, track) {
   const toolbar = document.createElement("div");
   toolbar.className = "toolbar";
   toolbar.append(add, save, remove);
-  form.append(rows, toolbar);
+  form.append(rows, easingLabel, cyclesLabel, toolbar);
   details.append(form);
   return details;
 }
@@ -760,7 +787,7 @@ function renderTimeline() {
     const base = visualFor(thing, Math.max(index, 0));
     if (typeof base[key] === "number") {
       form.elements.start.value = String(Math.round(base[key] * 100) / 100);
-      form.elements.end.value = String(Math.round((base[key] + (key === "rotation" ? 90 : 100)) * 100) / 100);
+      form.elements.end.value = String(key === "opacity" ? (base[key] > 0.5 ? 0 : 1) : Math.round((base[key] + (key === "rotation" ? 90 : 100)) * 100) / 100);
     }
   }
 
@@ -1062,6 +1089,7 @@ function render() {
   renderStage();
   const layoutForm = $("#layout-form");
   const layoutIds = selectedIds();
+  $("#duplicate-visual").disabled = playing || layoutIds.length !== 1 || isGroupId(layoutIds[0]) || !thingById(layoutIds[0])?.authored_state?.visual;
   layoutForm.querySelector('button[type="submit"]').disabled = playing || layoutIds.length < 2 ||
     layoutIds.length > 128 || layoutIds.some((id) => isGroupId(id) || !thingById(id)?.authored_state?.visual);
   renderProperties();
@@ -1076,7 +1104,7 @@ function render() {
 }
 
 $("#create-form").addEventListener("submit", async (event) => { event.preventDefault(); const data = new FormData(event.currentTarget); const index = state?.canonical.things.length || 0; const visual = { ...VISUAL_DEFAULTS, x: 64 + (index % 4) * 190, y: 64 + Math.floor(index / 4) * 130, shape: String(data.get("shape") || "rectangle") }; const payload = await act("createThing", { label: data.get("label") || "Thing", authored_state: { visual } }, "Added a visible Thing to the Stage."); if (payload.result) await act("select", { thing_ids: [payload.result] }, "Thing created and selected."); });
-$("#visual-properties").addEventListener("submit", async (event) => { event.preventDefault(); try { const thingId = selectedOne(); const form = new FormData(event.currentTarget); await commitVisual(thingId, { x: Number(form.get("x")), y: Number(form.get("y")), width: Number(form.get("width")), height: Number(form.get("height")), rotation: Number(form.get("rotation")), layer: Number(form.get("layer")), shape: String(form.get("shape")), fill: String(form.get("fill")) }, "Visual properties applied."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
+$("#visual-properties").addEventListener("submit", async (event) => { event.preventDefault(); try { const thingId = selectedOne(); const form = new FormData(event.currentTarget); await commitVisual(thingId, { x: Number(form.get("x")), y: Number(form.get("y")), width: Number(form.get("width")), height: Number(form.get("height")), rotation: Number(form.get("rotation")), layer: Number(form.get("layer")), opacity: Number(form.get("opacity")), shape: String(form.get("shape")), fill: String(form.get("fill")) }, "Visual properties applied."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
 $("#layout-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -1084,6 +1112,10 @@ $("#layout-form").addEventListener("submit", async (event) => {
     const mode = String(new FormData(event.currentTarget).get("mode"));
     await act("layoutVisual", { thing_ids: selectedIds(), mode }, "Arranged selected Things.");
   } catch (error) { say(error.message, true); }
+});
+$("#duplicate-visual").addEventListener("click", async () => {
+  try { cancelTimelinePreview(); await act("duplicateVisual", {thing_id: selectedOne()}, "Copied appearance and animation; Rules and Connections were not copied."); }
+  catch (error) { say(error.message, true); }
 });
 async function groupSelected() {
   if (selectedIds().length < 2) return say("Select at least two Things to group.", true);
@@ -1238,7 +1270,7 @@ $("#cancel-connection-edit").addEventListener("click", () => {
   renderConnectionEndpointChoices();
   say("Connection edit cancelled.");
 });
-$("#timeline-form").addEventListener("submit", async (event) => { event.preventDefault(); try { cancelTimelinePreview(); const form = new FormData(event.currentTarget); const duration = Math.max(1, Math.min(3600, Number(form.get("duration")) || 60)); await act("addVisualTimeline", { thing_id: selectedOne(), property: String(form.get("property")), keyframes: [{ tick: 0, value: Number(form.get("start")) }, { tick: duration, value: Number(form.get("end")) }] }, "Animation track added to the Timeline."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
+$("#timeline-form").addEventListener("submit", async (event) => { event.preventDefault(); try { cancelTimelinePreview(); const form = new FormData(event.currentTarget); const duration = Math.max(1, Math.min(3600, Number(form.get("duration")) || 60)); await act("addVisualTimeline", { thing_id: selectedOne(), property: String(form.get("property")), keyframes: [{ tick: 0, value: Number(form.get("start")) }, { tick: duration, value: Number(form.get("end")) }], easing: String(form.get("easing")), cycles: Number(form.get("cycles")) }, "Animation track added to the Timeline."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
 $("#timeline-form select[name=\"property\"]").addEventListener("change", () => renderTimeline());
 $("#timeline-scrubber").addEventListener("input", (event) => { cancelTimelinePreview({ restore: false }); applyTimelinePlayhead(Number(event.currentTarget.value)); });
 $("#timeline-preview").addEventListener("click", () => { if (!(state?.canonical?.things || []).some((thing) => timelineTracksFor(thing).length)) return say("Add an animation track before previewing.", true); startTimelinePreview(); });

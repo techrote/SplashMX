@@ -54,3 +54,7 @@ Developer reproduction (from checkout with PYTHONPATH=src and the existing Godot
 - node tests/production/renaissance_examples_godot_harness.mjs
 
 CI generates the archives and ZIP rather than committing derived binary artefacts. The evaluator manifest records the checked-out source SHA and hashes for the exact exported Godot files and example manifest. Actual generated artifact availability must be checked in the Actions run. Windows extracted startup is not a real Firefox GPU witness.
+
+## Continuation: richer authored animation and visual duplication
+
+Ordinary opacity is a bounded numeric visual property (0 to 1; historical projects default to opaque). A zero-opacity Thing is not a pointer target during real Godot Play; its editor controls remain selectable. The Timeline now admits opacity, linear/ease-in/ease-out/smoothstep/hold interpolation, and 1–8 bounded cycles ending no later than tick 3600. Repeated tracks restart at intermediate cycle boundaries and hold their final value after the last cycle. Existing omitted metadata retains linear single-cycle meaning. Browser preview and the actual Godot target implement identical formulas. The SMX-051C campaign now requires a real Godot ease-in opacity witness at start/mid/end. Visual duplication creates fresh Thing and track identities, offsets geometry and position keys by 24 pixels, and deliberately does not copy Rules, Connections, hierarchy or Definition lineage. It is not reusable Behaviour inheritance. These changes remain pending exact-head qualification.

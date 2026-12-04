@@ -10,7 +10,7 @@ import math
 from typing import Any, Mapping
 
 from splashmx.canonical.core import PortDirection, PortKind, ThingId
-from splashmx.editor.authoring import CLICKED_PORT_ID
+from splashmx.editor.authoring import CLICKED_PORT_ID, VISUAL_EASINGS
 from splashmx.canonical.serialization import CanonicalProjectRevision
 from splashmx.runtime.godot import validate_target_value
 from splashmx.runtime.lifecycle import WorldRuntime
@@ -24,6 +24,7 @@ VISUAL_PROPERTIES = frozenset({
     "visual.rotation",
     "visual.width",
     "visual.height",
+    "visual.opacity",
 })
 _MAX_THINGS = 10_000
 _MAX_TRACKS = 4_096
@@ -55,7 +56,7 @@ def _visual(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         _fail("godot_play.invalid_visual", "visual authored state must be an object")
     required = {"x", "y", "width", "height", "rotation", "shape", "fill"}
-    allowed = required | {"layer"}
+    allowed = required | {"layer", "opacity"}
     if not required.issubset(set(value)) or not set(value).issubset(allowed):
         _fail("godot_play.invalid_visual", "visual authored state fields are invalid")
     shape = value["shape"]
@@ -71,6 +72,9 @@ def _visual(value: Any) -> dict[str, Any] | None:
         _fail("godot_play.invalid_visual", "visual fill must be six-digit RGB")
     width = _number(value["width"], "width")
     height = _number(value["height"], "height")
+    opacity = _number(value.get("opacity", 1.0), "opacity")
+    if not 0.0 <= opacity <= 1.0:
+        _fail("godot_play.invalid_visual", "opacity must be between zero and one")
     if width < 12 or height < 12:
         _fail("godot_play.invalid_visual", "visual size is below the supported minimum")
     return {
@@ -80,6 +84,7 @@ def _visual(value: Any) -> dict[str, Any] | None:
         "height": height,
         "rotation": _number(value["rotation"], "rotation"),
         "layer": _number(value.get("layer", 0), "layer"),
+        "opacity": opacity,
         "shape": shape,
         "fill": fill.lower(),
     }
@@ -113,11 +118,26 @@ def _tracks(value: Any, thing_id: str) -> list[dict[str, Any]]:
                 _fail("godot_play.invalid_timeline", "Timeline keyframe must be an object")
             tick = _number(frame.get("tick"), "Timeline tick")
             value_number = _number(frame.get("value"), "Timeline value")
+            if prop == "visual.opacity" and not 0 <= value_number <= 1:
+                _fail("godot_play.invalid_timeline", "opacity keyframes must be between zero and one")
             if tick < 0 or tick < prior_tick:
                 _fail("godot_play.invalid_timeline", "Timeline ticks must be non-negative and ordered")
             prior_tick = tick
             clean.append({"tick": tick, "value": value_number})
-        rows.append({"property": prop, "keyframes": clean})
+        easing = track.get("easing", "linear")
+        cycles = track.get("cycles", 1)
+        if not isinstance(easing, str) or easing not in VISUAL_EASINGS:
+            _fail("godot_play.invalid_timeline", "unsupported interpolation")
+        if isinstance(cycles, bool) or not isinstance(cycles, int) or not 1 <= cycles <= 8:
+            _fail("godot_play.invalid_timeline", "invalid animation cycle count")
+        if cycles > 1 and (clean[-1]["tick"] <= clean[0]["tick"] or clean[0]["tick"] + cycles * (clean[-1]["tick"] - clean[0]["tick"]) > 3600):
+            _fail("godot_play.invalid_timeline", "invalid repeated animation duration")
+        row = {"property": prop, "keyframes": clean}
+        if easing != "linear":
+            row["easing"] = easing
+        if cycles != 1:
+            row["cycles"] = cycles
+        rows.append(row)
     return rows
 
 

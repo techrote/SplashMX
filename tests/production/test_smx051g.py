@@ -208,5 +208,42 @@ class RenaissanceAuthoringTests(unittest.TestCase):
         self.assertEqual(self.session.document.things[a].authored_state["timeline_tracks"][0]["keyframes"][0]["value"], 10)
 
 
+class RenaissanceAnimationBreadthTests(unittest.TestCase):
+    def test_opacity_easing_cycles_and_duplicate(self):
+        session = AuthoringSession.blank("ren-animation")
+        tid = session.create_thing(label="Animated", authored_state={"visual": {**BASE_VISUAL, "opacity": 0.7}})
+        track = session.edit_visual_timeline(tid, property_name="visual.opacity",
+            keyframes=[{"tick": 0, "value": 0.2}, {"tick": 60, "value": 1}], easing="ease-in", cycles=3)
+        move = session.edit_visual_timeline(tid, property_name="visual.x",
+            keyframes=[{"tick": 0, "value": 64}, {"tick": 60, "value": 100}])
+        session.attach_visual_rule(tid, fill="#ff0000")
+        copy_id = session.duplicate_visual_thing(tid)
+        self.assertNotEqual(copy_id, tid)
+        copy = session.document.things[copy_id]
+        self.assertEqual(copy.authored_state["visual"]["x"], 88)
+        self.assertEqual(copy.authored_state["visual"]["opacity"], 0.7)
+        self.assertFalse(copy.behaviours)
+        self.assertEqual(len(copy.ports), 1)
+        tracks = copy.authored_state["timeline_tracks"]
+        self.assertNotEqual(tracks[0]["track_id"], track)
+        self.assertNotEqual(tracks[1]["track_id"], move)
+        self.assertEqual(tracks[1]["target_thing_id"], str(copy_id))
+        self.assertEqual(tracks[1]["keyframes"][1]["value"], 124)
+        projection = build_editor_godot_play_projection(session.project)
+        original = next(row for row in projection["things"] if row["thing_id"] == str(tid))
+        self.assertEqual(original["visual"]["opacity"], 0.7)
+        self.assertEqual(original["timeline_tracks"][0]["easing"], "ease-in")
+        self.assertEqual(original["timeline_tracks"][0]["cycles"], 3)
+        before = session.project
+        for params in ({"cycles": 9}, {"easing": "unknown"}, {"cycles": True}):
+            with self.assertRaises(AuthoringError):
+                session.edit_visual_timeline(tid, track_id=track,
+                    keyframes=[{"tick": 0, "value": 0.2}, {"tick": 60, "value": 1}], **params)
+            self.assertIs(session.project, before)
+        with self.assertRaises(AuthoringError):
+            session.update_visual_state(tid, visual={"opacity": 1.1})
+        self.assertIs(session.project, before)
+
+
 if __name__ == "__main__":
     unittest.main()

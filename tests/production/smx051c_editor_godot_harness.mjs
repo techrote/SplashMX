@@ -90,6 +90,13 @@ try {
   state = await waitForState(page, (value) => value.canonical.things[0].authored_state.timeline_tracks[0].keyframes.length === 3, "three authored keyframes");
   assert.equal(state.canonical.things[0].authored_state.timeline_tracks[0].track_id, originalTrackId);
   evidence.checks.multi_keyframe_edit_preserves_track_identity = true;
+  await page.locator('#timeline-form select[name="property"]').selectOption("visual.opacity");
+  await page.locator('#timeline-form input[name="start"]').fill("0.2");
+  await page.locator('#timeline-form input[name="end"]').fill("1");
+  await page.locator('#timeline-form input[name="duration"]').fill("60");
+  await page.locator('#timeline-form select[name="easing"]').selectOption("ease-in");
+  await page.getByTestId("add-timeline").click();
+  state = await waitForState(page, (value) => value.canonical.things[0].authored_state.timeline_tracks.length === 2, "eased opacity track");
   const authoredRevision = state.canonical.project_revision_id;
   const authoredVisual = structuredClone(state.canonical.things[0].authored_state.visual);
   evidence.authored = {
@@ -141,6 +148,10 @@ try {
   assert(closeEnough(start.things[0].x, startX));
   assert(closeEnough(midpoint.things[0].x, startX + 20));
   assert(closeEnough(end.things[0].x, endX));
+  assert(closeEnough(start.things[0].opacity, 0.2));
+  assert(closeEnough(midpoint.things[0].opacity, 0.4));
+  assert(closeEnough(end.things[0].opacity, 1));
+  evidence.checks.godot_eased_opacity_track = true;
   evidence.checks.godot_timeline_start_mid_end = true;
 
   state = await waitForState(page, () => true, "canonical state during Godot Play");

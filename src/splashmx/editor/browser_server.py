@@ -334,6 +334,8 @@ class BrowserBridge:
         elif action == "moveGroup": result = [str(value) for value in self.session.move_group(_string(data, "root_id"), dx=_number(data, "dx"), dy=_number(data, "dy"))]
         elif action == "layoutVisual":
             result = [str(value) for value in self.session.layout_visual_things(_string_list(data, "thing_ids"), mode=_string(data, "mode"))]
+        elif action == "duplicateVisual":
+            result = str(self.session.duplicate_visual_thing(_string(data, "thing_id")))
         elif action == "makeReusable": result = str(self.session.make_reusable(_string(data, "root_id"), definition_id=_optional_string(data, "definition_id")))
         elif action == "instantiateReusable": result = str(self.session.instantiate_reusable(_string(data, "definition_id")))
         elif action in {"attachRule", "attachBehaviour"}:
@@ -362,9 +364,9 @@ class BrowserBridge:
             if not isinstance(keyframes, list): raise AuthoringError("authoring.invalid_timeline", "Timeline keyframes must be a list.")
             result = self.session.add_timeline_track(_string(data, "thing_id"), property_name=_string(data, "property"), keyframes=keyframes, track_id=_optional_string(data, "track_id"))
         elif action == "addVisualTimeline":
-            result = self.session.edit_visual_timeline(_string(data, "thing_id"), property_name=_string(data, "property"), keyframes=data.get("keyframes"))
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), property_name=_string(data, "property"), keyframes=data.get("keyframes"), easing=data.get("easing"), cycles=data.get("cycles"))
         elif action == "updateVisualTimeline":
-            result = self.session.edit_visual_timeline(_string(data, "thing_id"), track_id=_string(data, "track_id"), keyframes=data.get("keyframes"))
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), track_id=_string(data, "track_id"), keyframes=data.get("keyframes"), easing=data.get("easing"), cycles=data.get("cycles"))
         elif action == "removeVisualTimeline":
             result = self.session.edit_visual_timeline(_string(data, "thing_id"), track_id=_string(data, "track_id"), remove=True)
         elif action == "updateVisual":
