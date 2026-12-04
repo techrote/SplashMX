@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -37,6 +38,8 @@ def package():
         '"%~dp0python\\python.exe" -B -s "%~dp0tools\\launch_renaissance_evaluator.py" %*\n'
         'exit /b %errorlevel%\n',encoding="ascii")
     manifest=json.loads((EXAMPLES/"manifest.json").read_text(encoding="utf-8"))
+    if manifest["source_sha"]!=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip():
+        raise RuntimeError("Example source differs from package source.")
     (OUT/"evaluator-manifest.json").write_text(json.dumps({
         "schema":"splashmx.renaissance-windows-evaluator/1",
         "source_sha":manifest["source_sha"],"python_version":sys.version,

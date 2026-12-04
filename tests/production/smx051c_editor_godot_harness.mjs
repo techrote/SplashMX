@@ -166,6 +166,14 @@ try {
   assert.equal(await page.locator("#stage-panel").isVisible(), true);
   assert.equal(await page.locator("#runtime-panel").isHidden(), true);
   evidence.checks.stop_restores_authored_editor = true;
+  await page.getByTestId("duplicate-visual").click();
+  state=await waitForState(page,value=>value.canonical.things.length===2,"duplicate visual");
+  const copy=state.canonical.things.find(row=>row.thing_id!==thingId);
+  assert.equal(copy.authored_state.visual.x,authoredVisual.x+24);
+  assert.equal(copy.authored_state.timeline_tracks.length,2);
+  assert(copy.authored_state.timeline_tracks.every(track=>track.target_thing_id===copy.thing_id));
+  assert.equal(copy.behaviours.length,0);
+  evidence.checks.ordinary_visual_duplication=true;
 
   evidence.passed = true;
 } catch (error) {

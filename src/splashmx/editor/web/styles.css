@@ -331,3 +331,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .timeline-keyframe-row { display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: end; }
 .timeline-keyframe-row label { flex: 1 1 7rem; min-width: 0; }
 .timeline-keyframe-row input { width: 100%; box-sizing: border-box; }
+
+/* Parameter controls must remain hidden and noninteractive when not selected. */
+#rule-form label[hidden] { display: none; }
