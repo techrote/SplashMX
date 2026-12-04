@@ -124,6 +124,13 @@ class BrowserBridge:
         # validated head wins over a newly-created blank shell, never a remote cache.
         if self._people_call("head_project") != self.runtime.authoring.project:
             self._adopt_people_head()
+        # A validated initial project (for example an owner recovery archive)
+        # may already contain browser-generated identities before a local head
+        # needs adoption. Never allocate an identity below that existing floor.
+        self.runtime.authoring._identity_counter = max(
+            self.runtime.authoring._identity_counter,
+            _generated_identity_counter(self.runtime.authoring.project),
+        )
         self.runtime.refresh_saved_revision_marker()
 
     @property

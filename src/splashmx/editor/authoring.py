@@ -478,9 +478,15 @@ class AuthoringSession:
             # Apply the same bounds to translated standard position keys as
             # ordinary visual Timeline authoring, without rewriting other tracks.
             prop = "visual." + axis
-            for track in state.get("timeline_tracks", ()):
+            raw_tracks = state.get("timeline_tracks", ())
+            if not isinstance(raw_tracks, (list, tuple)):
+                raise AuthoringError("authoring.invalid_layout", "Repair the Timeline before arranging this Thing.")
+            for track in raw_tracks:
                 if isinstance(track, Mapping) and track.get("property") == prop:
-                    for frame in track.get("keyframes", ()):
+                    frames = track.get("keyframes", ())
+                    if not isinstance(frames, (list, tuple)):
+                        raise AuthoringError("authoring.invalid_layout", "Repair the positional animation before arranging this Thing.")
+                    for frame in frames:
                         if not isinstance(frame, Mapping):
                             raise AuthoringError("authoring.invalid_layout", "Repair the positional animation before arranging this Thing.")
                         _visual_number(frame.get("value"), "Position keyframe", minimum=-10000, maximum=10000)
@@ -1017,7 +1023,10 @@ class AuthoringSession:
         if thing is None or thing.tombstoned or not isinstance(thing.authored_state.get("visual"), Mapping):
             raise AuthoringError("authoring.invalid_timeline", "Select a concrete visible Thing.")
         state = deepcopy(dict(thing.authored_state))
-        tracks = list(state.get("timeline_tracks", ()))
+        raw_tracks = state.get("timeline_tracks", ())
+        if not isinstance(raw_tracks, (list, tuple)):
+            raise AuthoringError("authoring.invalid_timeline", "This Thing has an invalid Timeline collection.")
+        tracks = list(raw_tracks)
         index = None
         if track_id is not None:
             matches = [i for i, row in enumerate(tracks) if isinstance(row, Mapping) and row.get("track_id") == track_id]

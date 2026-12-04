@@ -24,6 +24,33 @@ Ordinary Timeline authoring uses the existing canonical timeline_tracks record a
 
 ## Residual capability ledger
 
-Not implemented by this increment: authored text or rendered imported images; object duplication; easing/loop triggers; new Rules or event/command types; reusable Behaviour attachment inheritance or public component parameters; eight example archives; portable Windows offline evaluator; release-level Firefox/Windows evidence; undo/redo; capture gallery. No architecture amendment, second behaviour engine, public deployment or merge. The first increment is not the complete owner mission.
+Not implemented by this increment: authored text or rendered imported images; object duplication; easing/loop triggers; new Rules or event/command types; reusable Behaviour attachment inheritance or public component parameters; release-level Firefox/Windows evidence; undo/redo. Example and evaluator candidate source and evidence jobs follow below; generated archives, real captures and extracted startup remain unqualified until the exact-head jobs complete. No architecture amendment, second behaviour engine, public deployment or merge. The first increment is not the complete owner mission.
 
 The authoring environment used the GitHub connector without a local checkout or Godot executable. Actual CI and runtime results must not be inferred from source changes.
+
+
+## Example collection and evaluator candidate
+
+Eight source-defined compositions are built by tools/build_renaissance_examples.py using only production authoring transactions, the existing visual Rule/Connection API, Timeline and Definition operations. Every example has its own ProjectId and independently validated recovery archive. No example-specific target script, parallel persistence format, audio, score, branching or physics claim.
+
+| Example | Actual authored behaviour |
+| --- | --- |
+| Kinetic poster | Four staggered animated panels; gold control activates all colours |
+| Orbit diagram | Piecewise keyframed path around a disc; colour activation |
+| Kinetic sculpture | Three independently rotating beams with linked colour Rules |
+| Chromatic triptych | Three animated accents and direct click Rules |
+| Visual control board | Three lamps and two independent compatible controls |
+| Reusable tile gallery | One Definition, three concrete instances, explicit per-instance Rules |
+| Wave motion study | Six staggered vertical trajectories and fanout |
+| Interactive target board | Click targets individually or activate all; no score engine |
+
+The builder checks exact archive round trip, semantic dispatch, expected public colour state and Stop. The separate real-Godot campaign recovers every archive, presses Play, physically clicks the gold source in the exported Godot canvas, verifies named connection dispatch and Stop, and captures real editor/runtime PNGs. Evidence is only valid on a successful exact-source run.
+
+The Windows candidate bundles the exact existing Godot Web export, repository source, generated example archives and runner-installed Python. The package is not an installer or production release. Extract, run Start-SplashMX.cmd, choose a blank project or example, then use the default browser on the printed loopback address. No network access is required at runtime. Each example has an independent local SQLite store and uses validated recovery for the first launch; subsequent launches preserve existing edits. The package build and extracted startup are separate from the actual Chromium/Godot example run. Windows Firefox rendering and clean-machine portability remain explicit owner qualification requirements. No public deployment.
+
+Developer reproduction (from checkout with PYTHONPATH=src and the existing Godot Web export):
+- python tools/build_renaissance_examples.py --output artifacts/renaissance-examples --source-sha <exact checked-out commit>
+- python tools/launch_renaissance_evaluator.py --examples-root artifacts/renaissance-examples --godot-root build/web --example kinetic-poster
+- node tests/production/renaissance_examples_godot_harness.mjs
+
+CI generates the archives and ZIP rather than committing derived binary artefacts. The evaluator manifest records the checked-out source SHA and hashes for the exact exported Godot files and example manifest. Actual generated artifact availability must be checked in the Actions run. Windows extracted startup is not a real Firefox GPU witness.

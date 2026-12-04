@@ -24,6 +24,12 @@ on:
       - 'tests/production/smx051e_editor_godot_harness.mjs'
       - 'tests/production/test_smx051g.py'
       - 'tests/production/smx051g_editor_godot_harness.mjs'
+      - 'tools/build_renaissance_examples.py'
+      - 'tools/launch_renaissance_evaluator.py'
+      - 'tools/package_renaissance_windows.py'
+      - 'tools/smoke_renaissance_windows.py'
+      - 'tests/production/renaissance_examples_godot_harness.mjs'
+      - 'docs/implementation/INTERACTIVE-MEDIA-AUTHORING-001.md'
       - 'tools/validate_smx051c.py'
       - 'docs/implementation/SMX-051C-GODOT-PLAY.md'
       - 'docs/implementation/SMX-051D-INTERACTIVE-RULES.md'
@@ -66,6 +72,12 @@ on:
       - 'tests/production/smx051e_editor_godot_harness.mjs'
       - 'tests/production/test_smx051g.py'
       - 'tests/production/smx051g_editor_godot_harness.mjs'
+      - 'tools/build_renaissance_examples.py'
+      - 'tools/launch_renaissance_evaluator.py'
+      - 'tools/package_renaissance_windows.py'
+      - 'tools/smoke_renaissance_windows.py'
+      - 'tests/production/renaissance_examples_godot_harness.mjs'
+      - 'docs/implementation/INTERACTIVE-MEDIA-AUTHORING-001.md'
       - 'tools/validate_smx051c.py'
       - 'docs/implementation/SMX-051C-GODOT-PLAY.md'
       - 'docs/implementation/SMX-051D-INTERACTIVE-RULES.md'
@@ -382,5 +394,76 @@ jobs:
             artifacts/smx051f-editor-godot-evidence.json
             artifacts/smx051e-editor-godot-evidence.json
             artifacts/smx051g-editor-godot-evidence.json
+          if-no-files-found: error
+          retention-days: 30
+
+
+  renaissance-examples:
+    name: Eight exact example archives and physical Godot interaction witnesses
+    needs: real-godot-profiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.19.0'
+      - uses: actions/download-artifact@v8
+        with:
+          name: smx038-godot-builds-and-evidence
+          path: .
+      - name: Construct and round-trip canonical examples
+        run: python tools/build_renaissance_examples.py --output artifacts/renaissance-examples --source-sha "$(git rev-parse HEAD)"
+      - name: Install pinned real browser
+        run: |
+          npm install --no-save --no-package-lock playwright@1.55.0
+          npx playwright@1.55.0 install --with-deps chromium
+      - name: Play each recovered example and physically activate its connections
+        run: node tests/production/renaissance_examples_godot_harness.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: renaissance-examples-and-captures
+          path: |
+            artifacts/renaissance-examples/**
+            artifacts/renaissance-example-captures/**
+            artifacts/renaissance-examples-godot-evidence.json
+          if-no-files-found: error
+          retention-days: 30
+
+  renaissance-windows-evaluator:
+    name: Windows portable evaluator candidate and extracted startup
+    needs: renaissance-examples
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8
+        with:
+          name: smx038-godot-builds-and-evidence
+          path: .
+      - uses: actions/download-artifact@v8
+        with:
+          name: renaissance-examples-and-captures
+          path: artifacts
+      - name: Build source-bound offline Windows ZIP
+        run: python tools/package_renaissance_windows.py
+      - name: Extract ZIP and start its bundled interpreter and editor
+        run: python tools/smoke_renaissance_windows.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: renaissance-windows-evaluator
+          path: |
+            artifacts/renaissance-windows.zip
+            artifacts/renaissance-windows-startup.json
           if-no-files-found: error
           retention-days: 30
