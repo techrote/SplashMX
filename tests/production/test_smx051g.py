@@ -5,7 +5,7 @@ import re
 import tempfile
 import unittest
 
-from splashmx.editor.authoring import AuthoringSession
+from splashmx.editor.authoring import AuthoringError, AuthoringSession
 from splashmx.editor.browser_runtime import BrowserRuntimeError, BrowserRuntimeSession
 from splashmx.editor.godot_play import build_editor_godot_play_projection
 
@@ -128,6 +128,84 @@ class SMX051GEditorHardeningTests(unittest.TestCase):
         self.assertIn('id="shortcuts-help"', index)
         self.assertIn('aria-keyshortcuts="Alt+["', index)
         self.assertIn('aria-keyshortcuts="Control+0"', index)
+
+
+class RenaissanceAuthoringTests(unittest.TestCase):
+    def setUp(self):
+        self.session = AuthoringSession.blank("renaissance")
+        self.ids = [self.session.create_thing(label=label, authored_state={"visual": {**BASE_VISUAL, "x": x, "y": y, "width": w}})
+                    for label, x, y, w in (("A", 10, 20, 40), ("B", 110, 60, 60), ("C", 310, 100, 80))]
+
+    def visual(self, tid):
+        return self.session.document.things[tid].authored_state["visual"]
+
+    def test_alignment_translates_keys_and_projects_same_geometry(self):
+        a, b, c = self.ids
+        track_id = self.session.edit_visual_timeline(b, property_name="visual.y",
+            keyframes=[{"tick": 0, "value": 60}, {"tick": 30, "value": 90}])
+        before = self.session.document.project_revision_id
+        self.session.layout_visual_things(self.ids, mode="top")
+        self.assertNotEqual(self.session.document.project_revision_id, before)
+        self.assertEqual([self.visual(tid)["y"] for tid in self.ids], [20, 20, 20])
+        track = self.session.document.things[b].authored_state["timeline_tracks"][0]
+        self.assertEqual(track["track_id"], track_id)
+        self.assertEqual([frame["value"] for frame in track["keyframes"]], [20, 50])
+        self.assertEqual(set(self.session.document.things), set(self.ids))
+        projected = next(row for row in build_editor_godot_play_projection(self.session.project)["things"] if row["thing_id"] == str(b))
+        self.assertEqual(projected["visual"]["y"], 20)
+        self.assertEqual(projected["timeline_tracks"][0]["keyframes"][-1]["value"], 50)
+
+    def test_distribution_preserves_outer_centres_and_is_deterministic(self):
+        self.session.layout_visual_things(self.ids[::-1], mode="distribute-x")
+        centres = [self.visual(tid)["x"] + self.visual(tid)["width"] / 2 for tid in self.ids]
+        self.assertEqual(centres, [30, 190, 350])
+        before = self.session.project
+        self.session.layout_visual_things(self.ids, mode="distribute-x")
+        self.assertIs(self.session.project, before)
+
+    def test_layout_refusal_is_atomic(self):
+        before = self.session.project
+        for ids, mode in ((self.ids[:2], "distribute-x"), ([self.ids[0], self.ids[0]], "left"), ([self.ids[0], "missing"], "left")):
+            with self.assertRaises(AuthoringError):
+                self.session.layout_visual_things(ids, mode=mode)
+            self.assertIs(self.session.project, before)
+
+    def test_timeline_edit_keeps_id_and_rejects_invalid_keys(self):
+        tid = self.ids[0]
+        track_id = self.session.edit_visual_timeline(tid, property_name="visual.x",
+            keyframes=[{"tick": 0, "value": 10}, {"tick": 60, "value": 100}])
+        keys = [{"tick": 0, "value": 10}, {"tick": 30, "value": 80}, {"tick": 60, "value": 100}]
+        self.assertEqual(self.session.edit_visual_timeline(tid, track_id=track_id, keyframes=keys), track_id)
+        before = self.session.project
+        for invalid in ([keys[0], {"tick": 0, "value": 80}], [keys[0], {"tick": 30, "value": float("nan")}],
+                        [keys[0], {"tick": 3601, "value": 80}], [keys[0], {"tick": 30, "value": 10001}]):
+            with self.assertRaises(AuthoringError):
+                self.session.edit_visual_timeline(tid, track_id=track_id, keyframes=invalid)
+            self.assertIs(self.session.project, before)
+        with self.assertRaises(AuthoringError):
+            self.session.edit_visual_timeline(tid, property_name="visual.x", keyframes=keys)
+        self.assertIs(self.session.project, before)
+        self.session.edit_visual_timeline(tid, track_id=track_id, remove=True)
+        self.assertFalse(self.session.document.things[tid].authored_state["timeline_tracks"])
+
+    def test_timeline_edit_on_reusable_instance_has_explicit_override(self):
+        a, b, _ = self.ids
+        original_track = self.session.edit_visual_timeline(a, property_name="visual.x",
+            keyframes=[{"tick": 0, "value": 10}, {"tick": 60, "value": 100}])
+        root = self.session.group_things([a, b])
+        definition = self.session.make_reusable(root)
+        other_root = self.session.instantiate_reusable(definition)
+        first_instance = self.session.document.instances[root]
+        second_instance = self.session.document.instances[other_root]
+        element = next(element for element, tid in first_instance.thing_by_element.items() if tid == a)
+        copy = second_instance.thing_by_element[element]
+        copy_track = self.session.document.things[copy].authored_state["timeline_tracks"][0]["track_id"]
+        self.session.edit_visual_timeline(copy, track_id=copy_track,
+            keyframes=[{"tick": 0, "value": 200}, {"tick": 60, "value": 300}])
+        override = self.session.document.instances[other_root].state_overrides[element]["timeline_tracks"]
+        self.assertEqual(override[0]["keyframes"][0]["value"], 200)
+        self.assertEqual(self.session.document.things[a].authored_state["timeline_tracks"][0]["track_id"], original_track)
+        self.assertEqual(self.session.document.things[a].authored_state["timeline_tracks"][0]["keyframes"][0]["value"], 10)
 
 
 if __name__ == "__main__":

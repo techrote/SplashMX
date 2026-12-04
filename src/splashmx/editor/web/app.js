@@ -631,6 +631,98 @@ function renderRules() {
   }
 }
 
+function visualKeyframeEditor(thing, track) {
+  const details = document.createElement("details");
+  details.className = "timeline-keyframe-editor";
+  const summary = document.createElement("summary");
+  summary.textContent = "Edit keyframes";
+  summary.dataset.testid = "edit-keyframes";
+  details.append(summary);
+  const form = document.createElement("form");
+  form.className = "stack-form";
+  const rows = document.createElement("div");
+  rows.className = "timeline-keyframe-rows";
+  function button(label, testid) {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.textContent = label;
+    element.dataset.testid = testid;
+    return element;
+  }
+  const add = button("Add keyframe", "add-keyframe");
+  const save = button("Save keyframes", "save-keyframes");
+  save.type = "submit";
+  const remove = button("Remove track", "remove-timeline-track");
+  function updateButtons() {
+    add.disabled = rows.children.length >= 64;
+    for (const control of rows.querySelectorAll('button[data-testid="remove-keyframe"]')) {
+      control.disabled = rows.children.length <= 2;
+    }
+  }
+  function appendFrame(frame) {
+    const row = document.createElement("div");
+    row.className = "timeline-keyframe-row";
+    const tickLabel = document.createElement("label");
+    tickLabel.textContent = "Tick";
+    const tick = document.createElement("input");
+    tick.name = "tick"; tick.type = "number"; tick.min = "0"; tick.max = "3600";
+    tick.step = "1"; tick.required = true; tick.value = String(frame.tick);
+    tickLabel.append(tick);
+    const valueLabel = document.createElement("label");
+    valueLabel.textContent = "Value";
+    const value = document.createElement("input");
+    value.name = "value"; value.type = "number"; value.step = "any";
+    value.required = true; value.value = String(frame.value);
+    valueLabel.append(value);
+    const erase = button("Remove keyframe", "remove-keyframe");
+    erase.addEventListener("click", () => { row.remove(); updateButtons(); });
+    row.append(tickLabel, valueLabel, erase);
+    rows.append(row);
+    updateButtons();
+  }
+  function readFrames() {
+    return Array.from(rows.children, (row) => ({
+      tick: row.querySelector('[name="tick"]').valueAsNumber,
+      value: row.querySelector('[name="value"]').valueAsNumber,
+    }));
+  }
+  for (const frame of track.keyframes) appendFrame(frame);
+  add.addEventListener("click", () => {
+    const frames = readFrames().sort((a, b) => a.tick - b.tick);
+    if (frames.some((frame) => !Number.isFinite(frame.tick) || !Number.isFinite(frame.value))) {
+      return say("Complete the existing keyframes before adding another.", true);
+    }
+    const last = frames.at(-1);
+    let nextTick = Math.min(3600, last.tick + 30);
+    if (nextTick === last.tick) {
+      const used = new Set(frames.map((frame) => frame.tick));
+      nextTick = Array.from({ length: 3601 }, (_, i) => i).find((tick) => !used.has(tick));
+    }
+    appendFrame({ tick: nextTick, value: last.value });
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    try {
+      cancelTimelinePreview();
+      await act("updateVisualTimeline", { thing_id: thing.thing_id, track_id: track.track_id,
+        keyframes: readFrames().sort((a, b) => a.tick - b.tick) }, "Animation keyframes saved.");
+    } catch (error) { say(error.message, true); }
+  });
+  remove.addEventListener("click", async () => {
+    try {
+      cancelTimelinePreview();
+      await act("removeVisualTimeline", { thing_id: thing.thing_id, track_id: track.track_id }, "Animation track removed.");
+    } catch (error) { say(error.message, true); }
+  });
+  const toolbar = document.createElement("div");
+  toolbar.className = "toolbar";
+  toolbar.append(add, save, remove);
+  form.append(rows, toolbar);
+  details.append(form);
+  return details;
+}
+
 function renderTimeline() {
   const tracksRoot = $("#timeline-tracks");
   const fields = $("#timeline-fields");
@@ -709,6 +801,11 @@ function renderTimeline() {
       line.append(marker);
     }
     row.append(info, line);
+    if (Object.hasOwn(TIMELINE_LABELS, property) && typeof track.track_id === "string" &&
+        keyframes.length >= 2 && keyframes.length <= 64 &&
+        keyframes.every((frame) => Number.isInteger(frame.tick) && frame.tick >= 0 && frame.tick <= 3600 && Number.isFinite(frame.value))) {
+      row.append(visualKeyframeEditor(thing, track));
+    }
     tracksRoot.append(row);
   }
 }
@@ -963,6 +1060,10 @@ function render() {
   $("#stop").disabled = !playing;
   $("#inspect-toggle").setAttribute("aria-pressed", state.editor.inspect_open ? "true" : "false");
   renderStage();
+  const layoutForm = $("#layout-form");
+  const layoutIds = selectedIds();
+  layoutForm.querySelector('button[type="submit"]').disabled = playing || layoutIds.length < 2 ||
+    layoutIds.length > 128 || layoutIds.some((id) => isGroupId(id) || !thingById(id)?.authored_state?.visual);
   renderProperties();
   renderLibrary();
   renderRules();
@@ -976,6 +1077,14 @@ function render() {
 
 $("#create-form").addEventListener("submit", async (event) => { event.preventDefault(); const data = new FormData(event.currentTarget); const index = state?.canonical.things.length || 0; const visual = { ...VISUAL_DEFAULTS, x: 64 + (index % 4) * 190, y: 64 + Math.floor(index / 4) * 130, shape: String(data.get("shape") || "rectangle") }; const payload = await act("createThing", { label: data.get("label") || "Thing", authored_state: { visual } }, "Added a visible Thing to the Stage."); if (payload.result) await act("select", { thing_ids: [payload.result] }, "Thing created and selected."); });
 $("#visual-properties").addEventListener("submit", async (event) => { event.preventDefault(); try { const thingId = selectedOne(); const form = new FormData(event.currentTarget); await commitVisual(thingId, { x: Number(form.get("x")), y: Number(form.get("y")), width: Number(form.get("width")), height: Number(form.get("height")), rotation: Number(form.get("rotation")), layer: Number(form.get("layer")), shape: String(form.get("shape")), fill: String(form.get("fill")) }, "Visual properties applied."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
+$("#layout-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    cancelTimelinePreview();
+    const mode = String(new FormData(event.currentTarget).get("mode"));
+    await act("layoutVisual", { thing_ids: selectedIds(), mode }, "Arranged selected Things.");
+  } catch (error) { say(error.message, true); }
+});
 async function groupSelected() {
   if (selectedIds().length < 2) return say("Select at least two Things to group.", true);
   await act("group", { members: selectedIds(), label: "Group" }, "Grouped the selected Things.");
@@ -1129,7 +1238,7 @@ $("#cancel-connection-edit").addEventListener("click", () => {
   renderConnectionEndpointChoices();
   say("Connection edit cancelled.");
 });
-$("#timeline-form").addEventListener("submit", async (event) => { event.preventDefault(); try { cancelTimelinePreview(); const form = new FormData(event.currentTarget); const duration = Math.max(1, Math.min(3600, Number(form.get("duration")) || 60)); await act("timeline", { thing_id: selectedOne(), property: String(form.get("property")), keyframes: [{ tick: 0, value: Number(form.get("start")) }, { tick: duration, value: Number(form.get("end")) }] }, "Animation track added to the Timeline."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
+$("#timeline-form").addEventListener("submit", async (event) => { event.preventDefault(); try { cancelTimelinePreview(); const form = new FormData(event.currentTarget); const duration = Math.max(1, Math.min(3600, Number(form.get("duration")) || 60)); await act("addVisualTimeline", { thing_id: selectedOne(), property: String(form.get("property")), keyframes: [{ tick: 0, value: Number(form.get("start")) }, { tick: duration, value: Number(form.get("end")) }] }, "Animation track added to the Timeline."); } catch (error) { if (!error.message.includes("Select exactly")) throw error; say(error.message, true); } });
 $("#timeline-form select[name=\"property\"]").addEventListener("change", () => renderTimeline());
 $("#timeline-scrubber").addEventListener("input", (event) => { cancelTimelinePreview({ restore: false }); applyTimelinePlayhead(Number(event.currentTarget.value)); });
 $("#timeline-preview").addEventListener("click", () => { if (!(state?.canonical?.things || []).some((thing) => timelineTracksFor(thing).length)) return say("Add an animation track before previewing.", true); startTimelinePreview(); });

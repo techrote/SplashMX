@@ -325,6 +325,8 @@ class BrowserBridge:
         elif action == "group": result = str(self.session.group_things(_string_list(data, "members"), label=str(data.get("label", "Group")), group_id=_optional_string(data, "group_id")))
         elif action == "ungroup": result = [str(value) for value in self.session.ungroup(_string(data, "root_id"))]
         elif action == "moveGroup": result = [str(value) for value in self.session.move_group(_string(data, "root_id"), dx=_number(data, "dx"), dy=_number(data, "dy"))]
+        elif action == "layoutVisual":
+            result = [str(value) for value in self.session.layout_visual_things(_string_list(data, "thing_ids"), mode=_string(data, "mode"))]
         elif action == "makeReusable": result = str(self.session.make_reusable(_string(data, "root_id"), definition_id=_optional_string(data, "definition_id")))
         elif action == "instantiateReusable": result = str(self.session.instantiate_reusable(_string(data, "definition_id")))
         elif action in {"attachRule", "attachBehaviour"}:
@@ -352,6 +354,12 @@ class BrowserBridge:
             keyframes = data.get("keyframes", [])
             if not isinstance(keyframes, list): raise AuthoringError("authoring.invalid_timeline", "Timeline keyframes must be a list.")
             result = self.session.add_timeline_track(_string(data, "thing_id"), property_name=_string(data, "property"), keyframes=keyframes, track_id=_optional_string(data, "track_id"))
+        elif action == "addVisualTimeline":
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), property_name=_string(data, "property"), keyframes=data.get("keyframes"))
+        elif action == "updateVisualTimeline":
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), track_id=_string(data, "track_id"), keyframes=data.get("keyframes"))
+        elif action == "removeVisualTimeline":
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), track_id=_string(data, "track_id"), remove=True)
         elif action == "updateVisual":
             result = self.session.update_visual_state(_string(data, "thing_id"), visual=_mapping(data.get("visual"), "visual"))
         elif action == "select": self.session.select(_string_list(data, "thing_ids"))

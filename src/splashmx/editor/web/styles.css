@@ -323,3 +323,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .stage-panel, .runtime-panel, .properties-panel, .library-panel, .rules-panel, .connections-panel, .timeline-panel, .recovery-panel { grid-column: 1; }
   .topbar { align-items: flex-start; flex-direction: column; }
 }
+
+/* Ordinary keyframe editing stays inside the existing Timeline row. */
+.timeline-keyframe-editor { grid-column: 1 / -1; min-width: 0; }
+.timeline-keyframe-editor summary { cursor: pointer; }
+.timeline-keyframe-rows { display: grid; gap: 0.45rem; }
+.timeline-keyframe-row { display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: end; }
+.timeline-keyframe-row label { flex: 1 1 7rem; min-width: 0; }
+.timeline-keyframe-row input { width: 100%; box-sizing: border-box; }
