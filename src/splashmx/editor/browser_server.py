@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from splashmx.canonical.core import SemanticError, ThingId
 from splashmx.canonical.serialization import SerializationError
 from splashmx.collaboration.core import CollaborationError, RelayAuthenticator, RelayPacket
-from splashmx.editor.authoring import AuthoringError, AuthoringSession
+from splashmx.editor.authoring import AuthoringError, AuthoringSession, _generated_identity_counter
 from splashmx.editor.godot_play import (
     EditorGodotPlayError,
     POINTER_CLICK_EVENT,
@@ -40,31 +40,7 @@ WEB_ROOT = Path(__file__).with_name("web")
 _STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
 _MAX_REQUEST_BYTES = 8 * 1024 * 1024
 _FORBIDDEN_TRANSIENT_FIELDS = {"transportpeerid", "connectionhandle", "socketid", "sessionid", "processhandle", "domnodeidentity"}
-_GENERATED_ID_SUFFIX = re.compile(r"-(\d{6})(?::\d+)?$")
 
-
-def _generated_identity_counter(project) -> int:
-    """Recover the monotonic browser-generated identity floor from canonical state."""
-    document = project.document
-    tokens = [
-        *(str(value) for value in document.things),
-        *(str(value) for value in document.relationships),
-        *(str(value) for value in document.connections),
-        *(str(value) for value in document.definitions),
-        *(str(value) for value in document.instances),
-        *(str(value) for value in project.assets),
-    ]
-    for thing in document.things.values():
-        for attachment in thing.behaviours.values():
-            tokens.append(str(attachment.attachment_id))
-            tokens.append(str(attachment.behaviour_revision))
-        tracks = thing.authored_state.get("timeline_tracks", ())
-        if isinstance(tracks, (list, tuple)):
-            for row in tracks:
-                if isinstance(row, Mapping) and isinstance(row.get("track_id"), str):
-                    tokens.append(row["track_id"])
-    values = [int(match.group(1)) for token in tokens if (match := _GENERATED_ID_SUFFIX.search(token))]
-    return max(values, default=0)
 
 
 def _normalise(value: str) -> str:

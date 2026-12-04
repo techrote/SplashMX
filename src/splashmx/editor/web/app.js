@@ -1224,7 +1224,7 @@ $("#make-reusable").addEventListener("click", async () => {
     const rootId = selectedOne();
     if (!isGroupId(rootId)) return say("Select a group to make reusable.", true);
     const group = thingById(rootId);
-    await act("makeReusable", { root_id: rootId }, `${group?.label || "Group"} is now reusable and appears in the Library.`);
+    await act("makeReusable", { root_id: rootId }, `${group?.label || "Group"} is now reusable. Local colour/opacity Rules are captured; other Rules and Connections remain instance-local.`);
   } catch (error) {
     if (!error.message.includes("Select exactly") && !error.code?.startsWith("authoring.")) throw error;
     say(error.message, true);

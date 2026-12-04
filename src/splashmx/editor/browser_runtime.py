@@ -121,6 +121,9 @@ def rebuild_program_catalog(session: AuthoringSession) -> dict[str, IRProgram]:
                     "A saved Rule or Behaviour could not be rebuilt safely.",
                     cause=exc,
                 ) from exc
+            existing = programs.get(attachment.behaviour_revision)
+            if existing is not None and existing != program:
+                raise BrowserRuntimeError("browser.behaviour_rebuild_failed", "One Behaviour revision identifies conflicting authored programs.")
             programs[attachment.behaviour_revision] = program
     return programs
 

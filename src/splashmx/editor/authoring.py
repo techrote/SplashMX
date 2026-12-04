@@ -73,6 +73,36 @@ _FORBIDDEN_AUTHOR_VOCABULARY = (
     "export preset",
 )
 _SAFE_TOKEN = re.compile(r"[^A-Za-z0-9._:-]+")
+_GENERATED_ID_SUFFIX = re.compile(r"-(\d{6})(?::\d+)?$")
+
+def _generated_identity_counter(project) -> int:
+    """Recover the monotonic browser-generated identity floor from canonical state."""
+    document = project.document
+    tokens = [
+        *(str(value) for value in document.things),
+        *(str(value) for value in document.relationships),
+        *(str(value) for value in document.connections),
+        *(str(value) for value in document.definitions),
+        *(str(value) for value in document.instances),
+        *(str(value) for value in project.assets),
+    ]
+    for thing in document.things.values():
+        for attachment in thing.behaviours.values():
+            tokens.append(str(attachment.attachment_id))
+            tokens.append(str(attachment.behaviour_revision))
+        tracks = thing.authored_state.get("timeline_tracks", ())
+        if isinstance(tracks, (list, tuple)):
+            for row in tracks:
+                if isinstance(row, Mapping) and isinstance(row.get("track_id"), str):
+                    tokens.append(row["track_id"])
+    for definition in document.definitions.values():
+        for element in definition.elements.values():
+            for attachment in element.behaviours.values():
+                tokens.extend((str(attachment.attachment_id), str(attachment.behaviour_revision)))
+    values = [int(match.group(1)) for token in tokens if (match := _GENERATED_ID_SUFFIX.search(token))]
+    return max(values, default=0)
+
+
 _VISUAL_FILL = re.compile(r"#[0-9A-Fa-f]{6}")
 _VISUAL_SHAPES = {"rectangle", "ellipse"}
 POINTER_CLICK_EVENT = "pointer_click"
@@ -181,7 +211,7 @@ class AuthoringSession:
         self.editor = EditorState()
         self.programs: dict[str, IRProgram] = {}
         self._revision_counter = revision_counter
-        self._identity_counter = 0
+        self._identity_counter = _generated_identity_counter(project)
 
     @classmethod
     def blank(cls, project_id: str = "local-project") -> "AuthoringSession":
@@ -563,7 +593,30 @@ class AuthoringSession:
         selected = sorted(self._descendants(root), key=str)
         definition = DefinitionId(definition_id or self.allocate_id("definition"))
         mapping = {thing_id: ElementId(f"element-{index:04d}") for index, thing_id in enumerate(selected)}
-        self._commit(PromoteGroup(root, definition, mapping, {}))
+        templates = {}
+        for tid in selected:
+            thing = self.document.things[tid]
+            permitted = []
+            for port_id, key in ((CHANGE_COLOUR_PORT_ID, "fill"), (SET_OPACITY_PORT_ID, "opacity")):
+                attachment = visual_rule_for_port(thing, port_id)
+                port = thing.ports.get(port_id)
+                if attachment is None or port is None or port.kind is not PortKind.COMMAND or port.direction is not PortDirection.IN:
+                    continue
+                config = attachment.authored_config
+                actions = config.get("actions")
+                if not isinstance(actions, (list, tuple)) or len(actions) != 1:
+                    continue
+                action = actions[0]
+                if not isinstance(action, Mapping) or set(action) != {"action", "key", "value"} or action["action"] != "set_public" or action["key"] != "visual." + key:
+                    continue
+                try:
+                    _normalise_visual_state({key: action["value"]}, base=thing.authored_state.get("visual"))
+                except AuthoringError:
+                    continue
+                permitted.append(attachment.attachment_id)
+            if permitted:
+                templates[tid] = tuple(permitted)
+        self._commit(PromoteGroup(root, definition, mapping, {}, templates))
         self.editor.selection = {root}
         return definition
 
@@ -591,7 +644,12 @@ class AuthoringSession:
             if element_id != record.root_element_id
         }
         root_id = thing_by_element[record.root_element_id]
-        operations: list[Any] = [InstantiateDefinition(definition, thing_by_element, relations)]
+        behaviour_allocations = {
+            element_id: {template_id: BehaviourAttachmentId(self.allocate_id("behaviour"))
+                for template_id in sorted(element.behaviours, key=str)}
+            for element_id, element in record.elements.items() if element.behaviours
+        }
+        operations: list[Any] = [InstantiateDefinition(definition, thing_by_element, relations, behaviour_allocations)]
         for element_id, thing_id in thing_by_element.items():
             element = record.elements[element_id]
             state = deepcopy(dict(element.authored_state))

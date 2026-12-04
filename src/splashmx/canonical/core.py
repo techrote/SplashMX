@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from enum import Enum
 import re
-from typing import Any, ClassVar, Mapping, Protocol
+from typing import Any, ClassVar, Mapping, Protocol, Sequence
 
 
 _ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
@@ -199,6 +199,8 @@ class DefinitionElementRecord:
     authored_state: Mapping[str, Any] = field(default_factory=dict)
     ports: Mapping[PortId, PortRecord] = field(default_factory=dict)
     parent_element_id: ElementId | None = None
+    # Explicit immutable template attachments, not runtime/private state.
+    behaviours: Mapping[BehaviourAttachmentId, BehaviourAttachmentRecord] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -532,6 +534,7 @@ class PromoteGroup:
     definition_id: DefinitionId
     element_by_thing: Mapping[ThingId, ElementId]
     exposures: Mapping[PortId, DefinitionExposure] = field(default_factory=dict)
+    behaviour_templates_by_thing: Mapping[ThingId, Sequence[BehaviourAttachmentId]] = field(default_factory=dict)
 
     def apply(self, draft: CanonicalDocument) -> None:
         if self.definition_id in draft.definitions:
@@ -544,6 +547,8 @@ class PromoteGroup:
         element_ids = list(self.element_by_thing.values())
         if len(set(element_ids)) != len(element_ids):
             raise SemanticError("canonical.duplicate_identity", "Definition element identities must be unique")
+        if set(self.behaviour_templates_by_thing) - selected:
+            raise SemanticError("canonical.invalid_promotion", "Behaviour templates must belong to promoted Things")
         parent_by_child = _active_parent_map(draft)
         elements: dict[ElementId, DefinitionElementRecord] = {}
         for thing_id in selected:
@@ -551,7 +556,12 @@ class PromoteGroup:
             parent_thing = parent_by_child.get(thing_id)
             parent_element = self.element_by_thing[parent_thing] if parent_thing in selected else None
             element_id = self.element_by_thing[thing_id]
-            elements[element_id] = DefinitionElementRecord(element_id, thing.label, deepcopy(dict(thing.authored_state)), deepcopy(dict(thing.ports)), parent_element)
+            requested = list(self.behaviour_templates_by_thing.get(thing_id, ()))
+            if len(set(requested)) != len(requested) or any(aid not in thing.behaviours for aid in requested):
+                raise SemanticError("canonical.invalid_promotion", "A requested Behaviour template does not belong to its Thing")
+            templates = {aid: deepcopy(thing.behaviours[aid]) for aid in requested}
+            elements[element_id] = DefinitionElementRecord(element_id, thing.label, deepcopy(dict(thing.authored_state)),
+                deepcopy(dict(thing.ports)), parent_element, templates)
         definition = DefinitionRecord(self.definition_id, 1, self.element_by_thing[self.root_thing_id], elements, deepcopy(dict(self.exposures)))
         _validate_definition(definition)
         instance = InstanceRecord(self.root_thing_id, self.definition_id, 1, {element: thing for thing, element in self.element_by_thing.items()})
@@ -564,6 +574,7 @@ class InstantiateDefinition:
     definition_id: DefinitionId
     thing_by_element: Mapping[ElementId, ThingId]
     containment_relation_by_child_element: Mapping[ElementId, RelationId]
+    behaviour_attachment_by_element: Mapping[ElementId, Mapping[BehaviourAttachmentId, BehaviourAttachmentId]] = field(default_factory=dict)
 
     def apply(self, draft: CanonicalDocument) -> None:
         definition = draft.definitions.get(self.definition_id)
@@ -577,6 +588,20 @@ class InstantiateDefinition:
         expected_children = set(definition.elements) - {definition.root_element_id}
         if set(self.containment_relation_by_child_element) != expected_children:
             raise SemanticError("canonical.invalid_instance", "Containment RelationIds must cover each non-root Definition element")
+        expected_behaviours = {element_id for element_id, element in definition.elements.items() if element.behaviours}
+        if set(self.behaviour_attachment_by_element) != expected_behaviours:
+            raise SemanticError("canonical.invalid_instance", "Behaviour allocation must exactly cover templated elements")
+        allocated: set[BehaviourAttachmentId] = set()
+        reserved = {aid for thing in draft.things.values() for aid in thing.behaviours}
+        reserved.update(aid for record in draft.definitions.values() for element in record.elements.values() for aid in element.behaviours)
+        for element_id, mapping in self.behaviour_attachment_by_element.items():
+            if set(mapping) != set(definition.elements[element_id].behaviours):
+                raise SemanticError("canonical.invalid_instance", "Behaviour allocation must cover all template attachments")
+            for aid in mapping.values():
+                _require_id(aid, BehaviourAttachmentId, "concrete BehaviourAttachmentId")
+                if aid in allocated or aid in reserved:
+                    raise SemanticError("canonical.duplicate_identity", "A fresh concrete BehaviourAttachmentId is required")
+                allocated.add(aid)
         for element_id, thing_id in self.thing_by_element.items():
             if thing_id in draft.things or thing_id in draft.known_unloaded_things:
                 raise SemanticError("canonical.duplicate_identity", f"ThingId already exists: {thing_id}")
@@ -590,7 +615,12 @@ class InstantiateDefinition:
                     if existing is not None and (existing.kind is not target.kind or existing.direction is not target.direction):
                         raise SemanticError("canonical.invalid_definition", f"Root port {public_port_id} conflicts with public exposure")
                     ports[public_port_id] = public_record
-            draft.things[thing_id] = ThingRecord(thing_id, element.label, deepcopy(dict(element.authored_state)), ports)
+            behaviours = {
+                concrete_id: BehaviourAttachmentRecord(concrete_id, element.behaviours[template_id].behaviour_revision,
+                    deepcopy(dict(element.behaviours[template_id].authored_config)))
+                for template_id, concrete_id in self.behaviour_attachment_by_element.get(element_id, {}).items()
+            }
+            draft.things[thing_id] = ThingRecord(thing_id, element.label, deepcopy(dict(element.authored_state)), ports, behaviours)
         for child_element_id in expected_children:
             element = definition.elements[child_element_id]
             if element.parent_element_id is None:
@@ -623,6 +653,9 @@ class ReplaceDefinition:
         if new_ids - old_ids:
             raise SemanticError("canonical.definition_migration_required", "Adding definition elements requires an explicit identity-allocation migration")
         matching = [instance for instance in draft.instances.values() if instance.definition_id == old.definition_id]
+        if matching and any(old.elements[element].behaviours != (self.definition.elements[element].behaviours if element in new_ids else {})
+                            for element in old_ids):
+            raise SemanticError("canonical.definition_migration_required", "Changing Behaviour templates with live instances requires explicit reconciliation")
         parent_by_child = _active_parent_map(draft)
         for instance in matching:
             if instance.base_revision != old.revision:
@@ -892,6 +925,11 @@ def _validate_definition(definition: DefinitionRecord) -> None:
             _require_id(port_id, PortId, "Definition element port key")
             if port_id != port.port_id:
                 raise SemanticError("canonical.identity_mismatch", "Definition port map key mismatches PortId")
+        for attachment_id, attachment in element.behaviours.items():
+            _require_id(attachment_id, BehaviourAttachmentId, "Definition template BehaviourAttachmentId")
+            if attachment_id != attachment.attachment_id:
+                raise SemanticError("canonical.identity_mismatch", "Definition Behaviour template key mismatches attachment ID")
+            _validate_authored_value(attachment.authored_config, f"Definition Behaviour template {attachment_id}")
         if element.parent_element_id is not None:
             if element.parent_element_id not in definition.elements:
                 raise SemanticError("canonical.invalid_definition", f"Definition element {element_id} has unknown parent")

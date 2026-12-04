@@ -110,10 +110,11 @@ def control_board():
 
 def modular_tiles():
     s = Scene("modular-tiles", "Reusable tile gallery",
-              "The three tiles share one Definition. Their concrete animation targets are independent. Gold changes all three accents through explicitly authored instance Rules, not inherited Behaviour.")
+              "The three tiles share one Definition, including a local colour Rule template. Concrete attachments are independently editable. Gold activates all three colours.")
     frame=s.box("Tile base", 50, 65, 152, 200, "#35536e")
     accent=s.box("Tile accent", 86, 106, 80, 80, "#6e9ac3", shape="ellipse", layer=5)
     s.track(accent, "y", [(0,106),(30,135),(60,106)])
+    s.session.attach_visual_rule(accent,fill="#a7ebc1")
     root=s.session.group_things([frame,accent], label="Tile")
     definition=s.session.make_reusable(root)
     original=s.session.document.instances[root]
@@ -122,7 +123,13 @@ def modular_tiles():
            s.session.instantiate_reusable(definition, offset_x=388, offset_y=0)]
     for i, instance_root in enumerate(roots):
         tid=s.session.document.instances[instance_root].thing_by_element[element]
-        s.activate(tid, ("#a7ebc1","#f4bb95","#c8b8fa")[i])
+        fill=("#a7ebc1","#f4bb95","#c8b8fa")[i]
+        rule=next(iter(s.session.document.things[tid].behaviours.values()))
+        if i:
+            s.session.update_visual_rule(tid,rule.attachment_id,fill=fill)
+        s.session.connect_named(source_thing_id=s.source,source_port_id=CLICKED_PORT_ID,
+            target_thing_id=tid,target_port_id=CHANGE_COLOUR_PORT_ID)
+        s.targets[str(tid)]=fill
     return s
 
 

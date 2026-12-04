@@ -47,7 +47,10 @@ SHARD_PROFILE = "splashmx.stable-id-shard/1"
 SHARD_POLICY = "sha256-prefix/1"
 CURRENT_SCHEMA_VERSION = 1
 DEFAULT_TARGET_SHARD_BYTES = 32 * 1024
-KNOWN_REQUIRED_FEATURES = frozenset({"protected-assets-v1", "stable-id-shards-v1"})
+BASE_REQUIRED_FEATURES = frozenset({"protected-assets-v1", "stable-id-shards-v1"})
+VISUAL_AUTHORING_FEATURE = "visual-authoring-renaissance-v1"
+DEFINITION_BEHAVIOUR_FEATURE = "definition-behaviour-templates-v1"
+KNOWN_REQUIRED_FEATURES = BASE_REQUIRED_FEATURES | {VISUAL_AUTHORING_FEATURE, DEFINITION_BEHAVIOUR_FEATURE}
 
 _FORBIDDEN_DURABLE_FIELD_NAMES = {
     "nodepath", "rid", "resourceuid", "resourcepath", "domnodeidentity",
@@ -570,23 +573,33 @@ def _connection_from_obj(value: Any) -> ConnectionRecord:
 
 
 def _element_to_obj(record: DefinitionElementRecord) -> dict[str, Any]:
-    return {
+    row = {
         "element_id": str(record.element_id), "label": record.label,
         "authored_state": _ensure_plain(dict(record.authored_state), "definition.authored_state"),
         "ports": [_port_to_obj(record.ports[key]) for key in sorted(record.ports, key=str)],
         "parent_element_id": None if record.parent_element_id is None else str(record.parent_element_id),
     }
+    # Keep historical empty-template records byte-for-byte compatible.
+    if record.behaviours:
+        row["behaviours"] = [_behaviour_to_obj(record.behaviours[key]) for key in sorted(record.behaviours, key=str)]
+    return row
 
 
 def _element_from_obj(value: Any) -> DefinitionElementRecord:
-    row = _expect_keys(value, {"element_id", "label", "authored_state", "ports", "parent_element_id"}, "DefinitionElementRecord")
+    keys = {"element_id", "label", "authored_state", "ports", "parent_element_id"}
+    if isinstance(value, dict) and "behaviours" in value:
+        keys.add("behaviours")
+        if not isinstance(value["behaviours"], list) or not value["behaviours"]:
+            _raise("serialization.invalid_record", "Definition Behaviour templates must be a nonempty list when present")
+    row = _expect_keys(value, keys, "DefinitionElementRecord")
     ports = [_port_from_obj(item) for item in row["ports"]]
+    behaviours = [_behaviour_from_obj(item) for item in row.get("behaviours", [])]
     return DefinitionElementRecord(
         ElementId(row["element_id"]), row["label"], _ensure_plain(row["authored_state"], "definition.authored_state"),
         _unique_map(ports, lambda item: item.port_id, "definition PortId"),
         None if row["parent_element_id"] is None else ElementId(row["parent_element_id"]),
+        _unique_map(behaviours, lambda item: item.attachment_id, "definition BehaviourAttachmentId"),
     )
-
 
 def _exposure_to_obj(record: DefinitionExposure) -> dict[str, Any]:
     return {
@@ -791,6 +804,24 @@ def _build_shard(bits: int, prefix: int, records: list[tuple[str, bytes]]) -> by
     })
 
 
+def _project_required_features(project: CanonicalProjectRevision) -> set[str]:
+    required = set(BASE_REQUIRED_FEATURES)
+    rows = list(project.document.things.values())
+    for definition in project.document.definitions.values():
+        rows.extend(definition.elements.values())
+        if any(element.behaviours for element in definition.elements.values()):
+            required.add(DEFINITION_BEHAVIOUR_FEATURE)
+    for row in rows:
+        visual = row.authored_state.get("visual")
+        tracks = row.authored_state.get("timeline_tracks", ())
+        if (isinstance(visual, Mapping) and "opacity" in visual
+            or isinstance(tracks, (list, tuple)) and any(isinstance(track, Mapping) and
+                (track.get("property") == "visual.opacity" or "easing" in track or "cycles" in track) for track in tracks)
+            or any(behaviour.authored_config.get("author_kind") in ("visual-opacity", "visual-position") for behaviour in row.behaviours.values())):
+            required.add(VISUAL_AUTHORING_FEATURE)
+    return required
+
+
 def serialize_project(
     project: CanonicalProjectRevision,
     *,
@@ -817,7 +848,7 @@ def serialize_project(
         "project_id": str(project.document.project_id),
         "project_revision_id": str(project.document.project_revision_id),
         "shard_policy": SHARD_POLICY,
-        "required_features": sorted(KNOWN_REQUIRED_FEATURES),
+        "required_features": sorted(_project_required_features(project)),
         "shards": descriptors,
     })
     return SerializedProjectRevision(root, dict(shards))
@@ -987,6 +1018,9 @@ def deserialize_project(
     records = [_ensure_record_plain(row) for row in records]
     project = _materialize(manifest["project_id"], manifest["project_revision_id"], records)
     validate_project_revision(project)
+    missing = _project_required_features(project) - BASE_REQUIRED_FEATURES - set(required)
+    if missing:
+        _raise("serialization.invalid_feature_set", f"missing declarations for required semantics: {sorted(missing)}")
     return project
 
 
