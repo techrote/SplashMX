@@ -10,7 +10,7 @@ import math
 from typing import Any, Mapping
 
 from splashmx.canonical.core import PortDirection, PortKind, ThingId
-from splashmx.editor.authoring import CLICKED_PORT_ID
+from splashmx.editor.authoring import CLICKED_PORT_ID, VISUAL_EASINGS, VISUAL_COMMANDS, visual_rule_for_port
 from splashmx.canonical.serialization import CanonicalProjectRevision
 from splashmx.runtime.godot import validate_target_value
 from splashmx.runtime.lifecycle import WorldRuntime
@@ -24,6 +24,8 @@ VISUAL_PROPERTIES = frozenset({
     "visual.rotation",
     "visual.width",
     "visual.height",
+    "visual.opacity",
+    "visual.fill",
 })
 _MAX_THINGS = 10_000
 _MAX_TRACKS = 4_096
@@ -55,12 +57,12 @@ def _visual(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         _fail("godot_play.invalid_visual", "visual authored state must be an object")
     required = {"x", "y", "width", "height", "rotation", "shape", "fill"}
-    allowed = required | {"layer"}
+    allowed = required | {"layer", "opacity", "text", "font_size"}
     if not required.issubset(set(value)) or not set(value).issubset(allowed):
         _fail("godot_play.invalid_visual", "visual authored state fields are invalid")
     shape = value["shape"]
     fill = value["fill"]
-    if shape not in {"rectangle", "ellipse"}:
+    if shape not in {"rectangle", "ellipse", "text"}:
         _fail("godot_play.invalid_visual", "unsupported visual shape")
     if (
         not isinstance(fill, str)
@@ -71,8 +73,21 @@ def _visual(value: Any) -> dict[str, Any] | None:
         _fail("godot_play.invalid_visual", "visual fill must be six-digit RGB")
     width = _number(value["width"], "width")
     height = _number(value["height"], "height")
+    opacity = _number(value.get("opacity", 1.0), "opacity")
+    if not 0.0 <= opacity <= 1.0:
+        _fail("godot_play.invalid_visual", "opacity must be between zero and one")
     if width < 12 or height < 12:
         _fail("godot_play.invalid_visual", "visual size is below the supported minimum")
+    extra = {}
+    if shape == "text":
+        content = value.get("text")
+        size = _number(value.get("font_size"), "font size")
+        if (not isinstance(content, str) or len(content) > 256 or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in content)
+            or not size.is_integer() or not 8 <= size <= 96):
+            _fail("godot_play.invalid_visual", "text content or font size outside the supported range")
+        extra = {"text": content, "font_size": int(size)}
+    elif "text" in value or "font_size" in value:
+        _fail("godot_play.invalid_visual", "text fields require the text shape")
     return {
         "x": _number(value["x"], "x"),
         "y": _number(value["y"], "y"),
@@ -80,8 +95,10 @@ def _visual(value: Any) -> dict[str, Any] | None:
         "height": height,
         "rotation": _number(value["rotation"], "rotation"),
         "layer": _number(value.get("layer", 0), "layer"),
+        "opacity": opacity,
         "shape": shape,
         "fill": fill.lower(),
+        **extra,
     }
 
 
@@ -106,31 +123,47 @@ def _tracks(value: Any, thing_id: str) -> list[dict[str, Any]]:
         keyframes = track.get("keyframes")
         if not isinstance(keyframes, (list, tuple)) or not keyframes or len(keyframes) > _MAX_KEYFRAMES:
             _fail("godot_play.invalid_timeline", "visual Timeline keyframes are invalid or too large")
-        clean: list[dict[str, float]] = []
+        clean: list[dict[str, Any]] = []
         prior_tick = -1.0
         for frame in keyframes:
             if not isinstance(frame, Mapping):
                 _fail("godot_play.invalid_timeline", "Timeline keyframe must be an object")
             tick = _number(frame.get("tick"), "Timeline tick")
-            value_number = _number(frame.get("value"), "Timeline value")
+            if prop == "visual.fill":
+                value_number = frame.get("value")
+                if (not isinstance(value_number, str) or len(value_number) != 7 or not value_number.startswith("#")
+                    or any(ch not in "0123456789abcdefABCDEF" for ch in value_number[1:])):
+                    _fail("godot_play.invalid_timeline", "colour keyframes must be six-digit RGB")
+                value_number = value_number.lower()
+            else:
+                value_number = _number(frame.get("value"), "Timeline value")
+            if prop == "visual.opacity" and not 0 <= value_number <= 1:
+                _fail("godot_play.invalid_timeline", "opacity keyframes must be between zero and one")
             if tick < 0 or tick < prior_tick:
                 _fail("godot_play.invalid_timeline", "Timeline ticks must be non-negative and ordered")
             prior_tick = tick
             clean.append({"tick": tick, "value": value_number})
-        rows.append({"property": prop, "keyframes": clean})
+        easing = track.get("easing", "linear")
+        cycles = track.get("cycles", 1)
+        if not isinstance(easing, str) or easing not in VISUAL_EASINGS:
+            _fail("godot_play.invalid_timeline", "unsupported interpolation")
+        if isinstance(cycles, bool) or not isinstance(cycles, int) or not 1 <= cycles <= 8:
+            _fail("godot_play.invalid_timeline", "invalid animation cycle count")
+        if cycles > 1 and (clean[-1]["tick"] <= clean[0]["tick"] or clean[0]["tick"] + cycles * (clean[-1]["tick"] - clean[0]["tick"]) > 3600):
+            _fail("godot_play.invalid_timeline", "invalid repeated animation duration")
+        row = {"property": prop, "keyframes": clean}
+        if easing != "linear":
+            row["easing"] = easing
+        if cycles != 1:
+            row["cycles"] = cycles
+        rows.append(row)
     return rows
 
 
 def _interactive_events(project: CanonicalProjectRevision, thing_id: ThingId, thing: Any) -> list[str]:
     events: set[str] = set()
-    for behaviour in thing.behaviours.values():
-        config = dict(behaviour.authored_config)
-        if (
-            config.get("projection") == "Rule"
-            and config.get("author_kind") == "visual-fill"
-            and config.get("event") == POINTER_CLICK_EVENT
-        ):
-            events.add(POINTER_CLICK_EVENT)
+    if any(visual_rule_for_port(thing, port) is not None for port in VISUAL_COMMANDS):
+        events.add(POINTER_CLICK_EVENT)
     clicked = thing.ports.get(CLICKED_PORT_ID)
     if (
         clicked is not None
@@ -207,15 +240,21 @@ def build_editor_godot_runtime_update(
     visual = _visual(state.public_state.get("visual"))
     if visual is None:
         _fail("godot_play.missing_visual", "That interactive Thing has no visible runtime state.")
-    if "visual.fill" in state.public_state:
-        visual = _visual({**visual, "fill": state.public_state["visual.fill"]})
+    overrides = {key: state.public_state["visual." + key] for key in ("fill", "x", "y", "opacity")
+                 if "visual." + key in state.public_state}
+    if overrides:
+        visual = _visual({**visual, **overrides})
         if visual is None:
             _fail("godot_play.invalid_visual", "The interactive Rule produced invalid visible state.")
+        if any(key in overrides and not -10000 <= visual[key] <= 10000 for key in ("x", "y")):
+            _fail("godot_play.invalid_visual", "The interactive position exceeds the supported Stage range.")
+        overrides = {key: visual[key] for key in overrides}
     update = {
         "contract": EDITOR_GODOT_RUNTIME_UPDATE_CONTRACT,
         "project_revision_id": str(project_revision_id),
         "thing_id": str(tid),
         "visual": visual,
+        "runtime_overrides": overrides,
     }
     try:
         validate_target_value(update, where="editor Godot runtime update")

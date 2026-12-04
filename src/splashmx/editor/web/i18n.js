@@ -19,6 +19,8 @@ export const ENGLISH_AUTHOR_COPY = Object.freeze({
   "app.dirty": "Unsaved changes",
   "app.never_saved": "Not saved yet",
   "app.group": "Group selected",
+  "app.arrange": "Arrange",
+  "help.layout": "Uses unrotated layout boxes. Select two Things to align or three to distribute.",
   "app.ungroup": "Ungroup",
   "app.make_reusable": "Make reusable",
   "app.add_rule": "Add Rule",

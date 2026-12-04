@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from splashmx.canonical.core import DefinitionId, ElementId, RelationshipKind, ThingId
+from splashmx.canonical.serialization import (serialize_project, deserialize_project, decode_canonical_cbor, encode_canonical_cbor, SerializedProjectRevision, SerializationError)
 from splashmx.editor.authoring import AuthoringError, AuthoringSession
 from splashmx.editor.browser_runtime import BrowserRuntimeSession
 from splashmx.editor.godot_play import build_editor_godot_play_projection
@@ -140,6 +141,49 @@ class SMX051EGroupingLibraryTests(unittest.TestCase):
         self.assertEqual(projected_copy["timeline_tracks"][0]["keyframes"][-1]["value"], 188.0)
         projected_first = next(row for row in projection["things"] if row["thing_id"] == str(first))
         self.assertIn("pointer_click", projected_first["interactive_events"])
+        self.assertIn("pointer_click", projected_copy["interactive_events"])
+        original_attachment = next(iter(self.session.document.things[first].behaviours.values()))
+        copied_attachment = next(iter(self.session.document.things[second_first].behaviours.values()))
+        self.assertNotEqual(original_attachment.attachment_id, copied_attachment.attachment_id)
+        self.assertEqual(original_attachment.behaviour_revision, copied_attachment.behaviour_revision)
+
+    def test_behaviour_templates_are_independent_and_feature_declared(self) -> None:
+        first, second, group = self._pair()
+        original = self.session.attach_visual_rule(first, fill="#ff5a5f")
+        self.session.set_visual_action_rule(first, kind="visual-opacity", values={"opacity": 0.6})
+        definition = self.session.make_reusable(group)
+        copy_root = self.session.instantiate_reusable(definition)
+        element = next(e for e, tid in self.session.document.instances[group].thing_by_element.items() if tid == first)
+        copy = self.session.document.instances[copy_root].thing_by_element[element]
+        project = self.session.project
+        serialized = serialize_project(project)
+        manifest = decode_canonical_cbor(serialized.root_manifest)
+        self.assertIn("definition-behaviour-templates-v1", manifest["required_features"])
+        self.assertIn("visual-authoring-renaissance-v1", manifest["required_features"])
+        self.assertEqual(deserialize_project(serialized), project)
+        manifest["required_features"].remove("definition-behaviour-templates-v1")
+        with self.assertRaises(SerializationError):
+            deserialize_project(SerializedProjectRevision(encode_canonical_cbor(manifest), serialized.shards))
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = BrowserRuntimeSession(self.session, Path(tmp) / "project.sqlite3")
+            runtime.save()
+            runtime.reload()
+            runtime.play()
+            self.assertEqual(runtime.dispatch_pointer_event(copy), [copy])
+            self.assertEqual(runtime.world.runtime.states[copy].public_state["visual.fill"], "#ff5a5f")
+            self.assertEqual(runtime.world.runtime.states[copy].public_state["visual.opacity"], 0.6)
+            self.assertNotIn("visual.fill", runtime.world.runtime.states[first].public_state)
+            runtime.stop()
+            copy_rule = next(row for row in runtime.authoring.document.things[copy].behaviours.values()
+                if row.authored_config.get("author_kind") == "visual-fill")
+            runtime.authoring.update_visual_rule(copy, copy_rule.attachment_id, fill="#00ff00")
+            self.assertEqual(runtime.authoring.document.things[first].behaviours[original].authored_config["actions"][0]["value"], "#ff5a5f")
+            third = runtime.authoring.instantiate_reusable(definition)
+            third_copy = runtime.authoring.document.instances[third].thing_by_element[element]
+            third_rule = next(row for row in runtime.authoring.document.things[third_copy].behaviours.values()
+                if row.authored_config.get("author_kind") == "visual-fill")
+            self.assertEqual(third_rule.authored_config["actions"][0]["value"], "#ff5a5f")
+            self.assertNotEqual(third_rule.attachment_id, copy_rule.attachment_id)
 
     def test_reusable_instances_cannot_be_silently_ungrouped(self) -> None:
         _, _, group = self._pair()

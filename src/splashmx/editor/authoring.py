@@ -73,14 +73,68 @@ _FORBIDDEN_AUTHOR_VOCABULARY = (
     "export preset",
 )
 _SAFE_TOKEN = re.compile(r"[^A-Za-z0-9._:-]+")
+_GENERATED_ID_SUFFIX = re.compile(r"-(\d{6})(?::\d+)?$")
+
+def _generated_identity_counter(project) -> int:
+    """Recover the monotonic browser-generated identity floor from canonical state."""
+    document = project.document
+    tokens = [
+        *(str(value) for value in document.things),
+        *(str(value) for value in document.relationships),
+        *(str(value) for value in document.connections),
+        *(str(value) for value in document.definitions),
+        *(str(value) for value in document.instances),
+        *(str(value) for value in project.assets),
+    ]
+    for thing in document.things.values():
+        for attachment in thing.behaviours.values():
+            tokens.append(str(attachment.attachment_id))
+            tokens.append(str(attachment.behaviour_revision))
+        tracks = thing.authored_state.get("timeline_tracks", ())
+        if isinstance(tracks, (list, tuple)):
+            for row in tracks:
+                if isinstance(row, Mapping) and isinstance(row.get("track_id"), str):
+                    tokens.append(row["track_id"])
+    for definition in document.definitions.values():
+        for element in definition.elements.values():
+            for attachment in element.behaviours.values():
+                tokens.extend((str(attachment.attachment_id), str(attachment.behaviour_revision)))
+    values = [int(match.group(1)) for token in tokens if (match := _GENERATED_ID_SUFFIX.search(token))]
+    return max(values, default=0)
+
+
 _VISUAL_FILL = re.compile(r"#[0-9A-Fa-f]{6}")
-_VISUAL_SHAPES = {"rectangle", "ellipse"}
+_VISUAL_SHAPES = {"rectangle", "ellipse", "text"}
 POINTER_CLICK_EVENT = "pointer_click"
 VISUAL_FILL_RULE_KIND = "visual-fill"
 CLICKED_PORT_ID = PortId("clicked")
 CHANGE_COLOUR_PORT_ID = PortId("change-colour")
 CLICKED_PORT_NAME = "Clicked"
 CHANGE_COLOUR_PORT_NAME = "Change colour"
+VISUAL_OPACITY_RULE_KIND = "visual-opacity"
+VISUAL_POSITION_RULE_KIND = "visual-position"
+SET_OPACITY_PORT_ID = PortId("set-opacity")
+MOVE_TO_PORT_ID = PortId("move-to")
+VISUAL_COMMANDS = {
+    CHANGE_COLOUR_PORT_ID: (VISUAL_FILL_RULE_KIND, CHANGE_COLOUR_PORT_NAME),
+    SET_OPACITY_PORT_ID: (VISUAL_OPACITY_RULE_KIND, "Set opacity"),
+    MOVE_TO_PORT_ID: (VISUAL_POSITION_RULE_KIND, "Move to position"),
+}
+
+
+def visual_rule_for_port(thing: ThingRecord, port_id: PortId) -> BehaviourAttachmentRecord | None:
+    spec = VISUAL_COMMANDS.get(port_id)
+    if spec is None:
+        return None
+    candidates = [
+        row for row in thing.behaviours.values()
+        if row.authored_config.get("projection") == "Rule"
+        and row.authored_config.get("author_kind") == spec[0]
+        and row.authored_config.get("event") == POINTER_CLICK_EVENT
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+VISUAL_EASINGS = frozenset({"linear", "ease-in", "ease-out", "smoothstep", "hold"})
 _VISUAL_DEFAULTS = {
     "x": 64.0,
     "y": 64.0,
@@ -88,8 +142,11 @@ _VISUAL_DEFAULTS = {
     "height": 100.0,
     "rotation": 0.0,
     "layer": 0.0,
+    "opacity": 1.0,
     "shape": "rectangle",
     "fill": "#5b7cfa",
+    "text": "Text",
+    "font_size": 24,
 }
 
 
@@ -116,9 +173,18 @@ def _normalise_visual_state(value: Mapping[str, Any], *, base: Mapping[str, Any]
     shape = merged["shape"]
     fill = merged["fill"]
     if shape not in _VISUAL_SHAPES:
-        raise AuthoringError("authoring.invalid_visual", "Choose rectangle or ellipse.")
+        raise AuthoringError("authoring.invalid_visual", "Choose rectangle, ellipse or text.")
     if not isinstance(fill, str) or _VISUAL_FILL.fullmatch(fill) is None:
         raise AuthoringError("authoring.invalid_visual", "Fill must be a six-digit colour such as #5b7cfa.")
+    extra = {}
+    if shape == "text":
+        content = merged["text"]
+        if not isinstance(content, str) or len(content) > 256 or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in content):
+            raise AuthoringError("authoring.invalid_visual", "Text must contain at most 256 printable characters on one line.")
+        size = _visual_number(merged["font_size"], "Font size", minimum=8, maximum=96)
+        if not size.is_integer():
+            raise AuthoringError("authoring.invalid_visual", "Choose a whole-number font size.")
+        extra = {"text": content, "font_size": int(size)}
     return {
         "x": _visual_number(merged["x"], "X position", minimum=-10000, maximum=10000),
         "y": _visual_number(merged["y"], "Y position", minimum=-10000, maximum=10000),
@@ -126,8 +192,10 @@ def _normalise_visual_state(value: Mapping[str, Any], *, base: Mapping[str, Any]
         "height": _visual_number(merged["height"], "Height", minimum=12, maximum=4096),
         "rotation": _visual_number(merged["rotation"], "Rotation", minimum=-3600, maximum=3600),
         "layer": _visual_number(merged["layer"], "Layer", minimum=-1000, maximum=1000),
+        "opacity": _visual_number(merged["opacity"], "Opacity", minimum=0, maximum=1),
         "shape": shape,
         "fill": fill.lower(),
+        **extra,
     }
 
 
@@ -155,7 +223,7 @@ class AuthoringSession:
         self.editor = EditorState()
         self.programs: dict[str, IRProgram] = {}
         self._revision_counter = revision_counter
-        self._identity_counter = 0
+        self._identity_counter = _generated_identity_counter(project)
 
     @classmethod
     def blank(cls, project_id: str = "local-project") -> "AuthoringSession":
@@ -414,6 +482,122 @@ class AuthoringSession:
         self.editor.selection = {root}
         return tuple(moved)
 
+    def layout_visual_things(
+        self, thing_ids: Sequence[str | ThingId], *, mode: str,
+    ) -> tuple[ThingId, ...]:
+        """Align authored layout boxes or distribute their centres atomically.
+
+        Layout boxes are unrotated x/y/width/height, as in Properties. Group
+        roots are deliberately excluded; their separate move gesture stays
+        authoritative. Positional keyframes move by the same delta.
+        """
+        modes = {
+            "left", "center-x", "right", "top", "center-y", "bottom",
+            "distribute-x", "distribute-y",
+        }
+        if mode not in modes:
+            raise AuthoringError("authoring.invalid_layout", "Choose a supported layout operation.")
+        ids = [value if isinstance(value, ThingId) else ThingId(value) for value in thing_ids]
+        minimum = 3 if mode.startswith("distribute-") else 2
+        if not minimum <= len(ids) <= 128 or len(set(ids)) != len(ids):
+            raise AuthoringError(
+                "authoring.invalid_layout",
+                f"Select {minimum} to 128 distinct visible Things for this layout operation.",
+            )
+        _, children = self._active_containment()
+        boxes: dict[ThingId, dict[str, Any]] = {}
+        for tid in ids:
+            thing = self.document.things.get(tid)
+            if thing is None or thing.tombstoned or children.get(tid):
+                raise AuthoringError("authoring.invalid_layout", "Select concrete visual Things, not groups or unavailable Things.")
+            visual = thing.authored_state.get("visual")
+            if not isinstance(visual, Mapping):
+                raise AuthoringError("authoring.invalid_layout", "Every selected Thing must have authored visual properties.")
+            boxes[tid] = _normalise_visual_state(visual)
+
+        horizontal = mode in {"left", "center-x", "right", "distribute-x"}
+        axis, extent = ("x", "width") if horizontal else ("y", "height")
+        leading = min(box[axis] for box in boxes.values())
+        trailing = max(box[axis] + box[extent] for box in boxes.values())
+        positions: dict[ThingId, float] = {}
+        if mode.startswith("distribute-"):
+            ordered = sorted(ids, key=lambda tid: (boxes[tid][axis] + boxes[tid][extent] / 2, str(tid)))
+            first = boxes[ordered[0]][axis] + boxes[ordered[0]][extent] / 2
+            last = boxes[ordered[-1]][axis] + boxes[ordered[-1]][extent] / 2
+            for index, tid in enumerate(ordered):
+                positions[tid] = first + (last - first) * index / (len(ids) - 1) - boxes[tid][extent] / 2
+        else:
+            for tid, box in boxes.items():
+                if mode in {"left", "top"}:
+                    positions[tid] = leading
+                elif mode in {"right", "bottom"}:
+                    positions[tid] = trailing - box[extent]
+                else:
+                    positions[tid] = (leading + trailing - box[extent]) / 2
+
+        operations: list[Any] = []
+        for tid in sorted(ids, key=str):
+            delta = positions[tid] - boxes[tid][axis]
+            if delta == 0:
+                continue
+            state, overrides = self._translate_concrete_state(
+                tid, delta if horizontal else 0.0, 0.0 if horizontal else delta,
+            )
+            # Apply the same bounds to translated standard position keys as
+            # ordinary visual Timeline authoring, without rewriting other tracks.
+            prop = "visual." + axis
+            raw_tracks = state.get("timeline_tracks", ())
+            if not isinstance(raw_tracks, (list, tuple)):
+                raise AuthoringError("authoring.invalid_layout", "Repair the Timeline before arranging this Thing.")
+            for track in raw_tracks:
+                if isinstance(track, Mapping) and track.get("property") == prop:
+                    frames = track.get("keyframes", ())
+                    if not isinstance(frames, (list, tuple)):
+                        raise AuthoringError("authoring.invalid_layout", "Repair the positional animation before arranging this Thing.")
+                    for frame in frames:
+                        if not isinstance(frame, Mapping):
+                            raise AuthoringError("authoring.invalid_layout", "Repair the positional animation before arranging this Thing.")
+                        _visual_number(frame.get("value"), "Position keyframe", minimum=-10000, maximum=10000)
+            operations.append(SetAuthoredState(tid, state))
+            operations.extend(self._instance_override_operations(tid, overrides))
+        if operations:
+            self._commit(*operations)
+        return tuple(ids)
+
+    def duplicate_visual_thing(self, thing_id: str | ThingId) -> ThingId:
+        """Copy appearance and ordinary animation as a new standalone Thing."""
+        tid = thing_id if isinstance(thing_id, ThingId) else ThingId(thing_id)
+        thing = self.document.things.get(tid)
+        if thing is None or thing.tombstoned or not isinstance(thing.authored_state.get("visual"), Mapping):
+            raise AuthoringError("authoring.invalid_duplicate", "Select one concrete visual Thing.")
+        _, children = self._active_containment()
+        if children.get(tid) or set(thing.authored_state) - {"visual", "timeline_tracks"}:
+            raise AuthoringError("authoring.invalid_duplicate", "Duplicate supports ordinary visual and animation state only.")
+        new_id = ThingId(self.allocate_id("thing"))
+        state, _ = self._translate_concrete_state(tid, 24.0, 24.0)
+        tracks = state.get("timeline_tracks", ())
+        if not isinstance(tracks, (list, tuple)):
+            raise AuthoringError("authoring.invalid_duplicate", "Repair the source animation before duplicating.")
+        for row in tracks:
+            if not isinstance(row, dict) or row.get("property") not in {
+                "visual.x", "visual.y", "visual.width", "visual.height", "visual.rotation", "visual.opacity", "visual.fill",
+            } or not set(row).issubset({"track_id", "target_thing_id", "property", "keyframes", "easing", "cycles"}):
+                raise AuthoringError("authoring.invalid_duplicate", "Duplicate supports ordinary visual tracks only.")
+            frames = row.get("keyframes", ())
+            if not isinstance(frames, (list, tuple)) or any(not isinstance(frame, Mapping) or set(frame) != {"tick", "value"} for frame in frames):
+                raise AuthoringError("authoring.invalid_duplicate", "Repair the source animation before duplicating.")
+            row["track_id"] = self.allocate_id("track")
+            row["target_thing_id"] = str(new_id)
+            if row["property"] in {"visual.x", "visual.y"}:
+                for frame in frames:
+                    _visual_number(frame.get("value"), "Position keyframe", minimum=-10000, maximum=10000)
+        # Rules, graph edges, containment and Definition lineage are deliberately
+        # not copied; the author can wire the independent new Thing explicitly.
+        clicked = PortRecord(CLICKED_PORT_ID, CLICKED_PORT_NAME, PortKind.EVENT, PortDirection.OUT)
+        self._commit(AddThing(ThingRecord(new_id, thing.label + " copy", state, {CLICKED_PORT_ID: clicked})))
+        self.editor.selection = {new_id}
+        return new_id
+
     def make_reusable(self, root_id: str | ThingId, *, definition_id: str | None = None) -> DefinitionId:
         root = root_id if isinstance(root_id, ThingId) else ThingId(root_id)
         if root in self.document.instances:
@@ -421,7 +605,30 @@ class AuthoringSession:
         selected = sorted(self._descendants(root), key=str)
         definition = DefinitionId(definition_id or self.allocate_id("definition"))
         mapping = {thing_id: ElementId(f"element-{index:04d}") for index, thing_id in enumerate(selected)}
-        self._commit(PromoteGroup(root, definition, mapping, {}))
+        templates = {}
+        for tid in selected:
+            thing = self.document.things[tid]
+            permitted = []
+            for port_id, key in ((CHANGE_COLOUR_PORT_ID, "fill"), (SET_OPACITY_PORT_ID, "opacity")):
+                attachment = visual_rule_for_port(thing, port_id)
+                port = thing.ports.get(port_id)
+                if attachment is None or port is None or port.kind is not PortKind.COMMAND or port.direction is not PortDirection.IN:
+                    continue
+                config = attachment.authored_config
+                actions = config.get("actions")
+                if not isinstance(actions, (list, tuple)) or len(actions) != 1:
+                    continue
+                action = actions[0]
+                if not isinstance(action, Mapping) or set(action) != {"action", "key", "value"} or action["action"] != "set_public" or action["key"] != "visual." + key:
+                    continue
+                try:
+                    _normalise_visual_state({key: action["value"]}, base=thing.authored_state.get("visual"))
+                except AuthoringError:
+                    continue
+                permitted.append(attachment.attachment_id)
+            if permitted:
+                templates[tid] = tuple(permitted)
+        self._commit(PromoteGroup(root, definition, mapping, {}, templates))
         self.editor.selection = {root}
         return definition
 
@@ -449,7 +656,12 @@ class AuthoringSession:
             if element_id != record.root_element_id
         }
         root_id = thing_by_element[record.root_element_id]
-        operations: list[Any] = [InstantiateDefinition(definition, thing_by_element, relations)]
+        behaviour_allocations = {
+            element_id: {template_id: BehaviourAttachmentId(self.allocate_id("behaviour"))
+                for template_id in sorted(element.behaviours, key=str)}
+            for element_id, element in record.elements.items() if element.behaviours
+        }
+        operations: list[Any] = [InstantiateDefinition(definition, thing_by_element, relations, behaviour_allocations)]
         for element_id, thing_id in thing_by_element.items():
             element = record.elements[element_id]
             state = deepcopy(dict(element.authored_state))
@@ -665,6 +877,48 @@ class AuthoringSession:
         self.programs[revision] = program
         return aid
 
+    def set_visual_action_rule(
+        self, thing_id: str | ThingId, *, kind: str, values: Mapping[str, Any],
+        attachment_id: str | None = None,
+    ) -> BehaviourAttachmentId:
+        """Author bounded position/opacity commands using the existing Rule IR."""
+        if kind == VISUAL_OPACITY_RULE_KIND:
+            port_id, fields = SET_OPACITY_PORT_ID, ("opacity",)
+        elif kind == VISUAL_POSITION_RULE_KIND:
+            port_id, fields = MOVE_TO_PORT_ID, ("x", "y")
+        else:
+            raise AuthoringError("authoring.invalid_behaviour", "Choose a supported visual action.")
+        if not isinstance(values, Mapping) or set(values) != set(fields):
+            raise AuthoringError("authoring.invalid_behaviour", "Supply exactly the parameters for this action.")
+        tid = thing_id if isinstance(thing_id, ThingId) else ThingId(thing_id)
+        thing = self.document.things.get(tid)
+        if thing is None or thing.tombstoned or not isinstance(thing.authored_state.get("visual"), Mapping):
+            raise AuthoringError("authoring.rule_requires_visual", "Choose a visible Thing for this Rule.")
+        target = _normalise_visual_state(values, base=thing.authored_state["visual"])
+        actions = [{"action": "set_public", "key": "visual." + key, "value": target[key]} for key in fields]
+        existing = visual_rule_for_port(thing, port_id)
+        if attachment_id is None and any(row.authored_config.get("author_kind") == kind for row in thing.behaviours.values()):
+            raise AuthoringError("authoring.rule_exists", "Edit the existing Rule for this action.")
+        if attachment_id is not None and (existing is None or str(existing.attachment_id) != attachment_id):
+            raise AuthoringError("authoring.unsupported_rule_edit", "An existing Rule keeps its action type.")
+        port = thing.ports.get(port_id)
+        operations: list[Any] = []
+        if port is None:
+            operations.append(AddPort(tid, PortRecord(port_id, VISUAL_COMMANDS[port_id][1], PortKind.COMMAND, PortDirection.IN)))
+        elif port.kind is not PortKind.COMMAND or port.direction is not PortDirection.IN:
+            raise AuthoringError("authoring.connection_action_conflict", "This action conflicts with an advanced port.")
+        if existing is None:
+            return self._attach_projection(tid, projection="Rule", attachment_id=None,
+                event=POINTER_CLICK_EVENT, actions=actions, authored_metadata={"author_kind": kind},
+                extra_operations=operations)
+        revision = self.allocate_id("ir") + ":1"
+        program = compile_rule("author-rule", POINTER_CLICK_EVENT, actions, behaviour_revision=revision)
+        config = {"projection": "Rule", "event": POINTER_CLICK_EVENT, "actions": actions, "author_kind": kind}
+        operations.append(ReplaceBehaviourAttachment(tid, BehaviourAttachmentRecord(existing.attachment_id, revision, config)))
+        self._commit(*operations)
+        self.programs[revision] = program
+        return existing.attachment_id
+
     def remove_rule(
         self,
         thing_id: str | ThingId,
@@ -742,15 +996,15 @@ class AuthoringSession:
             )
         target_record = target.ports.get(target_port)
         if (
-            target_port != CHANGE_COLOUR_PORT_ID
+            target_port not in VISUAL_COMMANDS
             or target_record is None
             or target_record.kind is not PortKind.COMMAND
             or target_record.direction is not PortDirection.IN
-            or not self._has_visual_fill_rule(target)
+            or visual_rule_for_port(target, target_port) is None
         ):
             raise AuthoringError(
                 "authoring.connection_action_unavailable",
-                "Choose an available target action. Add a Change colour Rule to the target Thing first.",
+                "Choose an available target action. Add a matching visual Rule to the target Thing first.",
             )
 
     def connect_named(
@@ -827,19 +1081,15 @@ class AuthoringSession:
                     "thing_label": thing.label,
                     "events": [{"port_id": str(clicked.port_id), "label": clicked.name}],
                 })
-            change_colour = thing.ports.get(CHANGE_COLOUR_PORT_ID)
-            if (
-                isinstance(visual, Mapping)
-                and change_colour is not None
-                and change_colour.kind is PortKind.COMMAND
-                and change_colour.direction is PortDirection.IN
-                and self._has_visual_fill_rule(thing)
-            ):
-                targets.append({
-                    "thing_id": str(thing_id),
-                    "thing_label": thing.label,
-                    "actions": [{"port_id": str(change_colour.port_id), "label": change_colour.name}],
-                })
+            actions = []
+            if isinstance(visual, Mapping):
+                for port_id in VISUAL_COMMANDS:
+                    port = thing.ports.get(port_id)
+                    if (port is not None and port.kind is PortKind.COMMAND
+                        and port.direction is PortDirection.IN and visual_rule_for_port(thing, port_id) is not None):
+                        actions.append({"port_id": str(port_id), "label": port.name})
+            if actions:
+                targets.append({"thing_id": str(thing_id), "thing_label": thing.label, "actions": actions})
 
         cards: list[dict[str, Any]] = []
         for connection in sorted(self.document.connections.values(), key=lambda row: str(row.connection_id)):
@@ -853,26 +1103,24 @@ class AuthoringSession:
                 source is not None
                 and target is not None
                 and connection.source.port_id == CLICKED_PORT_ID
-                and connection.target.port_id == CHANGE_COLOUR_PORT_ID
+                and connection.target.port_id in VISUAL_COMMANDS
                 and source_port is not None
                 and source_port.kind is PortKind.EVENT
                 and source_port.direction is PortDirection.OUT
                 and target_port is not None
                 and target_port.kind is PortKind.COMMAND
                 and target_port.direction is PortDirection.IN
-                and self._has_visual_fill_rule(target)
+                and visual_rule_for_port(target, connection.target.port_id) is not None
             )
             stale_message = None
-            if connection.target.port_id == CHANGE_COLOUR_PORT_ID and target is not None and not self._has_visual_fill_rule(target):
+            if connection.target.port_id in VISUAL_COMMANDS and target is not None and visual_rule_for_port(target, connection.target.port_id) is None:
+                action_label = VISUAL_COMMANDS[connection.target.port_id][1]
                 stale_message = (
-                    f"{target.label} no longer has its Change colour Rule. "
+                    f"{target.label} no longer has its {action_label} Rule. "
                     "Add that Rule again, edit this Connection, or delete it."
                 )
             elif not supported:
-                stale_message = (
-                    "This advanced Connection is preserved, but this beginner Play slice "
-                    "executes only Clicked → Change colour."
-                )
+                stale_message = "This advanced Connection is preserved, but its endpoint is not supported by ordinary visual Play."
             cards.append({
                 "connection_id": str(connection.connection_id),
                 "source_thing_id": str(connection.source.thing_id),
@@ -919,6 +1167,109 @@ class AuthoringSession:
         state["timeline_tracks"] = tracks
         self._commit(SetAuthoredState(tid, state))
         return identifier
+
+    def edit_visual_timeline(
+        self, thing_id: str | ThingId, *, property_name: str | None = None,
+        keyframes: Sequence[Mapping[str, Any]] | None = None,
+        track_id: str | None = None, remove: bool = False,
+        easing: str | None = None, cycles: int | None = None,
+    ) -> str:
+        """Publish a bounded ordinary visual track, preserving its identity on edit.
+
+        The existing general Timeline API is retained for historical content.
+        The ordinary vocabulary shares numeric visual properties and bounded interpolation
+        semantics with editor preview and the real Godot target.
+        """
+        limits = {
+            "visual.x": (-10000, 10000), "visual.y": (-10000, 10000),
+            "visual.width": (12, 4096), "visual.height": (12, 4096),
+            "visual.rotation": (-3600, 3600), "visual.opacity": (0, 1), "visual.fill": (0, 0),
+        }
+        tid = thing_id if isinstance(thing_id, ThingId) else ThingId(thing_id)
+        thing = self.document.things.get(tid)
+        if thing is None or thing.tombstoned or not isinstance(thing.authored_state.get("visual"), Mapping):
+            raise AuthoringError("authoring.invalid_timeline", "Select a concrete visible Thing.")
+        state = deepcopy(dict(thing.authored_state))
+        raw_tracks = state.get("timeline_tracks", ())
+        if not isinstance(raw_tracks, (list, tuple)):
+            raise AuthoringError("authoring.invalid_timeline", "This Thing has an invalid Timeline collection.")
+        tracks = list(raw_tracks)
+        index = None
+        if track_id is not None:
+            matches = [i for i, row in enumerate(tracks) if isinstance(row, Mapping) and row.get("track_id") == track_id]
+            if len(matches) != 1:
+                raise AuthoringError("authoring.invalid_timeline", "The animation track is no longer available.")
+            index = matches[0]
+            old = tracks[index]
+            if old.get("property") not in limits or old.get("target_thing_id") != str(tid):
+                raise AuthoringError("authoring.invalid_timeline", "This is not an ordinary visual animation track.")
+            if not remove and (
+                not set(old).issubset({"track_id", "target_thing_id", "property", "keyframes", "easing", "cycles"})
+                or any(not isinstance(frame, Mapping) or set(frame) != {"tick", "value"} for frame in old.get("keyframes", ()))
+            ):
+                raise AuthoringError("authoring.invalid_timeline", "This track contains advanced data that cannot be edited here.")
+            if property_name is not None and property_name != old["property"]:
+                raise AuthoringError("authoring.invalid_timeline", "An existing track keeps its property.")
+            property_name = old["property"]
+            if easing is None:
+                easing = old.get("easing", "linear")
+            if cycles is None:
+                cycles = old.get("cycles", 1)
+        if remove:
+            if index is None:
+                raise AuthoringError("authoring.invalid_timeline", "Choose the track to remove.")
+            tracks.pop(index)
+        else:
+            if property_name not in limits:
+                raise AuthoringError("authoring.invalid_timeline", "Choose a supported visual animation property.")
+            if index is None and any(isinstance(row, Mapping) and row.get("property") == property_name for row in tracks):
+                raise AuthoringError("authoring.duplicate_timeline_track", "Edit the existing track for this property instead.")
+            if not isinstance(keyframes, (list, tuple)) or not 2 <= len(keyframes) <= 64:
+                raise AuthoringError("authoring.invalid_timeline", "Use 2 to 64 keyframes.")
+            lower, upper = limits[property_name]
+            clean = []
+            previous = -1.0
+            for frame in keyframes:
+                if not isinstance(frame, Mapping) or set(frame) != {"tick", "value"}:
+                    raise AuthoringError("authoring.invalid_timeline", "Each keyframe requires a tick and a value.")
+                tick = _visual_number(frame["tick"], "Keyframe tick", minimum=0, maximum=3600)
+                if not tick.is_integer() or tick <= previous:
+                    raise AuthoringError("authoring.invalid_timeline", "Use distinct, increasing whole-number ticks.")
+                if property_name == "visual.fill":
+                    value = frame["value"]
+                    if not isinstance(value, str) or _VISUAL_FILL.fullmatch(value) is None:
+                        raise AuthoringError("authoring.invalid_timeline", "Colour keys must be six-digit RGB colours.")
+                    value = value.lower()
+                else:
+                    value = _visual_number(frame["value"], "Keyframe value", minimum=lower, maximum=upper)
+                clean.append({"tick": tick, "value": value})
+                previous = tick
+            easing = "linear" if easing is None else easing
+            cycles = 1 if cycles is None else cycles
+            if not isinstance(easing, str) or easing not in VISUAL_EASINGS:
+                raise AuthoringError("authoring.invalid_timeline", "Choose a supported interpolation.")
+            if isinstance(cycles, bool) or not isinstance(cycles, int) or not 1 <= cycles <= 8:
+                raise AuthoringError("authoring.invalid_timeline", "Choose 1 to 8 animation cycles.")
+            if clean[0]["tick"] + cycles * (clean[-1]["tick"] - clean[0]["tick"]) > 3600:
+                raise AuthoringError("authoring.invalid_timeline", "Repeated animation must finish by tick 3600.")
+            if index is None:
+                if len(tracks) >= 4096:
+                    raise AuthoringError("authoring.invalid_timeline", "This Thing has reached the supported track limit.")
+                track_id = self.allocate_id("track")
+            row = {"track_id": track_id, "target_thing_id": str(tid), "property": property_name, "keyframes": clean}
+            if easing != "linear":
+                row["easing"] = easing
+            if cycles != 1:
+                row["cycles"] = cycles
+            if index is None:
+                tracks.append(row)
+            else:
+                tracks[index] = row
+        state["timeline_tracks"] = tracks
+        operations: list[Any] = [SetAuthoredState(tid, state)]
+        operations.extend(self._instance_override_operations(tid, {"timeline_tracks": tracks}))
+        self._commit(*operations)
+        return str(track_id)
 
     def update_visual_state(
         self,

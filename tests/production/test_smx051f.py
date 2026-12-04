@@ -10,9 +10,11 @@ from splashmx.editor.authoring import (
     AuthoringSession,
     CHANGE_COLOUR_PORT_ID,
     CLICKED_PORT_ID,
+    SET_OPACITY_PORT_ID,
+    MOVE_TO_PORT_ID,
 )
 from splashmx.editor.browser_runtime import BrowserRuntimeError, BrowserRuntimeSession
-from splashmx.editor.godot_play import build_editor_godot_play_projection
+from splashmx.editor.godot_play import build_editor_godot_play_projection, build_editor_godot_runtime_update
 
 
 BASE_VISUAL = {
@@ -247,6 +249,63 @@ class SMX051FVisualConnectionTests(unittest.TestCase):
         source_row = next(row for row in projection["things"] if row["thing_id"] == str(source))
         self.assertEqual(source_row["interactive_events"], ["pointer_click"])
         self.assertEqual(projection["required_features"], ["input", "render_2d"])
+
+
+class RenaissanceNamedActionsTests(unittest.TestCase):
+    def test_mixed_advanced_multi_attachment_still_requires_explicit_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = AuthoringSession.blank("ren-order-refusal")
+            target = session.create_thing(label="Target", authored_state={"visual": dict(BASE_VISUAL)})
+            session.attach_visual_rule(target, fill="#22cc88")
+            session.attach_behaviour(target)
+            runtime = BrowserRuntimeSession(session, Path(tmp) / "project.sqlite3")
+            with self.assertRaises(BrowserRuntimeError) as caught:
+                runtime.play()
+            self.assertEqual(caught.exception.code, "execution.attachment_order_required")
+            self.assertFalse(runtime.playing)
+
+    def test_connections_select_only_the_exact_command_attachment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = AuthoringSession.blank("ren-exact-handler")
+            source = session.create_thing(label="Control", authored_state={"visual": dict(BASE_VISUAL)})
+            target = session.create_thing(label="Target", authored_state={"visual": {**BASE_VISUAL, "x": 300}})
+            # Deliberately author in the reverse semantic order; IDs and map
+            # iteration must not determine execution order after reload.
+            move = session.set_visual_action_rule(target, kind="visual-position", values={"x": 220, "y": 140})
+            fade = session.set_visual_action_rule(target, kind="visual-opacity", values={"opacity": 0.35})
+            colour = session.attach_visual_rule(target, fill="#22cc88")
+            self.assertEqual(session.set_visual_action_rule(target, kind="visual-opacity",
+                values={"opacity": 0.5}, attachment_id=str(fade)), fade)
+            before = session.project
+            with self.assertRaises(AuthoringError):
+                session.set_visual_action_rule(target, kind="visual-position", values={"x": 220, "y": 140}, attachment_id=str(fade))
+            self.assertIs(session.project, before)
+            connection = session.connect_named(source_thing_id=source, source_port_id=CLICKED_PORT_ID,
+                target_thing_id=target, target_port_id=SET_OPACITY_PORT_ID)
+            runtime = BrowserRuntimeSession(session, Path(tmp) / "project.sqlite3")
+            runtime.save()
+            runtime.reload()
+            authored = runtime.authoring.project
+            runtime.play()
+            self.assertEqual(runtime.world.runtime.attachment_order[target], (colour, fade, move))
+            self.assertEqual(runtime.dispatch_pointer_event(source), [target])
+            public = runtime.world.runtime.states[target].public_state
+            self.assertEqual(public["visual.opacity"], 0.5)
+            self.assertNotIn("visual.fill", public)
+            self.assertNotIn("visual.x", public)
+            update = build_editor_godot_runtime_update(runtime.world,
+                project_revision_id=str(runtime.authoring.document.project_revision_id), thing_id=target)
+            self.assertEqual(update["runtime_overrides"], {"opacity": 0.5})
+            runtime.dispatch_pointer_event(target)
+            public = runtime.world.runtime.states[target].public_state
+            self.assertEqual(public["visual.fill"], "#22cc88")
+            self.assertEqual(public["visual.x"], 220)
+            self.assertEqual(public["visual.y"], 140)
+            runtime.stop()
+            self.assertEqual(runtime.authoring.project, authored)
+            runtime.authoring.remove_rule(target, fade)
+            self.assertFalse(next(row for row in runtime.authoring.connection_authoring_projection()["connections"]
+                if row["connection_id"] == str(connection))["play_supported"])
 
 
 if __name__ == "__main__":

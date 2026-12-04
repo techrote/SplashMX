@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from splashmx.canonical.core import SemanticError, ThingId
 from splashmx.canonical.serialization import SerializationError
 from splashmx.collaboration.core import CollaborationError, RelayAuthenticator, RelayPacket
-from splashmx.editor.authoring import AuthoringError, AuthoringSession
+from splashmx.editor.authoring import AuthoringError, AuthoringSession, _generated_identity_counter
 from splashmx.editor.godot_play import (
     EditorGodotPlayError,
     POINTER_CLICK_EVENT,
@@ -40,31 +40,7 @@ WEB_ROOT = Path(__file__).with_name("web")
 _STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
 _MAX_REQUEST_BYTES = 8 * 1024 * 1024
 _FORBIDDEN_TRANSIENT_FIELDS = {"transportpeerid", "connectionhandle", "socketid", "sessionid", "processhandle", "domnodeidentity"}
-_GENERATED_ID_SUFFIX = re.compile(r"-(\d{6})(?::\d+)?$")
 
-
-def _generated_identity_counter(project) -> int:
-    """Recover the monotonic browser-generated identity floor from canonical state."""
-    document = project.document
-    tokens = [
-        *(str(value) for value in document.things),
-        *(str(value) for value in document.relationships),
-        *(str(value) for value in document.connections),
-        *(str(value) for value in document.definitions),
-        *(str(value) for value in document.instances),
-        *(str(value) for value in project.assets),
-    ]
-    for thing in document.things.values():
-        for attachment in thing.behaviours.values():
-            tokens.append(str(attachment.attachment_id))
-            tokens.append(str(attachment.behaviour_revision))
-        tracks = thing.authored_state.get("timeline_tracks", ())
-        if isinstance(tracks, (list, tuple)):
-            for row in tracks:
-                if isinstance(row, Mapping) and isinstance(row.get("track_id"), str):
-                    tokens.append(row["track_id"])
-    values = [int(match.group(1)) for token in tokens if (match := _GENERATED_ID_SUFFIX.search(token))]
-    return max(values, default=0)
 
 
 def _normalise(value: str) -> str:
@@ -124,6 +100,13 @@ class BrowserBridge:
         # validated head wins over a newly-created blank shell, never a remote cache.
         if self._people_call("head_project") != self.runtime.authoring.project:
             self._adopt_people_head()
+        # A validated initial project (for example an owner recovery archive)
+        # may already contain browser-generated identities before a local head
+        # needs adoption. Never allocate an identity below that existing floor.
+        self.runtime.authoring._identity_counter = max(
+            self.runtime.authoring._identity_counter,
+            _generated_identity_counter(self.runtime.authoring.project),
+        )
         self.runtime.refresh_saved_revision_marker()
 
     @property
@@ -325,6 +308,10 @@ class BrowserBridge:
         elif action == "group": result = str(self.session.group_things(_string_list(data, "members"), label=str(data.get("label", "Group")), group_id=_optional_string(data, "group_id")))
         elif action == "ungroup": result = [str(value) for value in self.session.ungroup(_string(data, "root_id"))]
         elif action == "moveGroup": result = [str(value) for value in self.session.move_group(_string(data, "root_id"), dx=_number(data, "dx"), dy=_number(data, "dy"))]
+        elif action == "layoutVisual":
+            result = [str(value) for value in self.session.layout_visual_things(_string_list(data, "thing_ids"), mode=_string(data, "mode"))]
+        elif action == "duplicateVisual":
+            result = str(self.session.duplicate_visual_thing(_string(data, "thing_id")))
         elif action == "makeReusable": result = str(self.session.make_reusable(_string(data, "root_id"), definition_id=_optional_string(data, "definition_id")))
         elif action == "instantiateReusable": result = str(self.session.instantiate_reusable(_string(data, "definition_id")))
         elif action in {"attachRule", "attachBehaviour"}:
@@ -339,6 +326,9 @@ class BrowserBridge:
                 actions = data.get("actions")
                 if actions is not None and not isinstance(actions, list): raise AuthoringError("authoring.invalid_behaviour", "Actions must be a list.")
                 result = str(method(_string(data, "thing_id"), attachment_id=_optional_string(data, "attachment_id"), event=str(data.get("event", "activate")), actions=actions))
+        elif action == "setVisualActionRule":
+            result = str(self.session.set_visual_action_rule(_string(data, "thing_id"), kind=_string(data, "kind"),
+                values=_mapping(data.get("values"), "values"), attachment_id=_optional_string(data, "attachment_id")))
         elif action == "updateVisualRule":
             result = str(self.session.update_visual_rule(_string(data, "thing_id"), _string(data, "attachment_id"), fill=_string(data, "fill")))
         elif action == "removeRule":
@@ -352,6 +342,12 @@ class BrowserBridge:
             keyframes = data.get("keyframes", [])
             if not isinstance(keyframes, list): raise AuthoringError("authoring.invalid_timeline", "Timeline keyframes must be a list.")
             result = self.session.add_timeline_track(_string(data, "thing_id"), property_name=_string(data, "property"), keyframes=keyframes, track_id=_optional_string(data, "track_id"))
+        elif action == "addVisualTimeline":
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), property_name=_string(data, "property"), keyframes=data.get("keyframes"), easing=data.get("easing"), cycles=data.get("cycles"))
+        elif action == "updateVisualTimeline":
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), track_id=_string(data, "track_id"), keyframes=data.get("keyframes"), easing=data.get("easing"), cycles=data.get("cycles"))
+        elif action == "removeVisualTimeline":
+            result = self.session.edit_visual_timeline(_string(data, "thing_id"), track_id=_string(data, "track_id"), remove=True)
         elif action == "updateVisual":
             result = self.session.update_visual_state(_string(data, "thing_id"), visual=_mapping(data.get("visual"), "visual"))
         elif action == "select": self.session.select(_string_list(data, "thing_ids"))

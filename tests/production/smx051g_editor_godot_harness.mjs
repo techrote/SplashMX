@@ -157,6 +157,15 @@ try {
 
   await page.locator(`[data-testid="select-${buttonId}"]`).check();
   state = await waitForState(page, (value) => value.editor.selection.length === 2, "multi-selection");
+  const layoutBefore = state.canonical.project_revision_id;
+  await page.locator('#layout-form select[name="mode"]').selectOption("bottom");
+  await page.getByTestId("apply-layout").click();
+  state = await waitForState(page, (value) => value.canonical.project_revision_id !== layoutBefore &&
+    thing(value, buttonId).authored_state.visual.y + thing(value, buttonId).authored_state.visual.height ===
+    thing(value, lampId).authored_state.visual.y + thing(value, lampId).authored_state.visual.height, "atomic layout");
+  assert.equal(thing(state, lampId).authored_state.timeline_tracks[0].keyframes[0].value,
+    thing(state, lampId).authored_state.visual.y);
+  evidence.checks.canonical_layout_translates_animation = true;
   await page.getByTestId("group-selected").click();
   state = await waitForState(page, (value) => value.editor.selection.length === 1 && value.canonical.things.length === 3, "Group");
   const groupId = state.editor.selection[0];

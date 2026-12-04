@@ -24,6 +24,12 @@ on:
       - 'tests/production/smx051e_editor_godot_harness.mjs'
       - 'tests/production/test_smx051g.py'
       - 'tests/production/smx051g_editor_godot_harness.mjs'
+      - 'tools/build_renaissance_examples.py'
+      - 'tools/launch_renaissance_evaluator.py'
+      - 'tools/package_renaissance_windows.py'
+      - 'tools/smoke_renaissance_windows.py'
+      - 'tests/production/renaissance_examples_godot_harness.mjs'
+      - 'docs/implementation/INTERACTIVE-MEDIA-AUTHORING-001.md'
       - 'tools/validate_smx051c.py'
       - 'docs/implementation/SMX-051C-GODOT-PLAY.md'
       - 'docs/implementation/SMX-051D-INTERACTIVE-RULES.md'
@@ -66,6 +72,12 @@ on:
       - 'tests/production/smx051e_editor_godot_harness.mjs'
       - 'tests/production/test_smx051g.py'
       - 'tests/production/smx051g_editor_godot_harness.mjs'
+      - 'tools/build_renaissance_examples.py'
+      - 'tools/launch_renaissance_evaluator.py'
+      - 'tools/package_renaissance_windows.py'
+      - 'tools/smoke_renaissance_windows.py'
+      - 'tests/production/renaissance_examples_godot_harness.mjs'
+      - 'docs/implementation/INTERACTIVE-MEDIA-AUTHORING-001.md'
       - 'tools/validate_smx051c.py'
       - 'docs/implementation/SMX-051C-GODOT-PLAY.md'
       - 'docs/implementation/SMX-051D-INTERACTIVE-RULES.md'
@@ -100,6 +112,8 @@ jobs:
       PYTHONPATH: src:tests/production:tools
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -137,7 +151,7 @@ jobs:
         run: >-
           python tools/measure_smx038.py
           --samples 7
-          --commit-sha "${GITHUB_SHA}"
+          --commit-sha "$(git rev-parse HEAD)"
           --output artifacts/smx038-semantic-performance.json
       - name: Print semantic evidence
         run: cat artifacts/smx038-semantic-performance.json
@@ -160,6 +174,8 @@ jobs:
       PYTHONPATH: src:tests/production:tools
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Set up Python in Godot container
         uses: actions/setup-python@v7
         with:
@@ -263,6 +279,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -382,5 +400,98 @@ jobs:
             artifacts/smx051f-editor-godot-evidence.json
             artifacts/smx051e-editor-godot-evidence.json
             artifacts/smx051g-editor-godot-evidence.json
+          if-no-files-found: error
+          retention-days: 30
+
+
+  renaissance-examples:
+    name: Eight exact example archives and physical Godot interaction witnesses
+    needs: real-godot-profiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.19.0'
+      - uses: actions/download-artifact@v8
+        with:
+          name: smx038-godot-builds-and-evidence
+          path: .
+      - name: Construct and round-trip canonical examples
+        run: python tools/build_renaissance_examples.py --output artifacts/renaissance-examples --source-sha "$(git rev-parse HEAD)"
+      - name: Install pinned real browser
+        run: |
+          npm install --no-save --no-package-lock playwright@1.55.0
+          npx playwright@1.55.0 install --with-deps chromium
+      - name: Play each recovered example and physically activate its connections
+        run: node tests/production/renaissance_examples_godot_harness.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: renaissance-examples-and-captures
+          path: |
+            artifacts/renaissance-examples/**
+            artifacts/renaissance-example-captures/**
+            artifacts/renaissance-examples-godot-evidence.json
+          if-no-files-found: error
+          retention-days: 30
+
+  renaissance-windows-evaluator:
+    name: Windows portable evaluator and extracted Firefox Godot qualification
+    needs: renaissance-examples
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8
+        with:
+          name: smx038-godot-builds-and-evidence
+          path: .
+      - uses: actions/download-artifact@v8
+        with:
+          name: renaissance-examples-and-captures
+          path: artifacts
+      - name: Build source-bound offline Windows ZIP
+        run: python tools/package_renaissance_windows.py
+      - name: Extract ZIP and start its bundled interpreter and editor
+        run: python tools/smoke_renaissance_windows.py
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.19.0'
+      - name: Install pinned Firefox for Windows qualification
+        run: |
+          npm install --no-save --no-package-lock playwright@1.55.0
+          npx playwright@1.55.0 install firefox
+      - name: Extract the actual portable ZIP into an independent location
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath artifacts/renaissance-windows.zip -DestinationPath artifacts/extracted-owner-evaluator
+      - name: Execute eight real Godot projects using extracted evaluator and Firefox
+        env:
+          SMX_RENAISSANCE_BROWSER: firefox
+          SMX_RENAISSANCE_BUNDLE_ROOT: artifacts/extracted-owner-evaluator
+        run: node tests/production/renaissance_examples_godot_harness.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: renaissance-windows-evaluator
+          path: |
+            artifacts/renaissance-windows.zip
+            artifacts/renaissance-windows-startup.json
+            artifacts/renaissance-examples-godot-evidence-windows-firefox.json
+            artifacts/renaissance-example-captures-windows-firefox/**
           if-no-files-found: error
           retention-days: 30

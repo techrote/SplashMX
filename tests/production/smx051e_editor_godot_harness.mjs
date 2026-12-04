@@ -186,6 +186,9 @@ try {
   assert.equal(secondChildren.length, 2);
   assert.equal(secondChildren.some((row) => originalIds.includes(row.thing_id)), false);
   const copiedFirst = secondChildren.find((row) => row.label === "First");
+  assert.equal(copiedFirst.behaviours.length,1);
+  assert.notEqual(copiedFirst.behaviours[0].attachment_id,originalRuleId);
+  evidence.checks.canonical_behaviour_template_instantiation=true;
   assert(copiedFirst);
   const copiedTrack = copiedFirst.authored_state.timeline_tracks[0];
   assert.equal(copiedTrack.target_thing_id, copiedFirst.thing_id);
@@ -273,6 +276,9 @@ try {
   const projectedCopy = projection.things.find((row) => row.thing_id === copiedFirst.thing_id);
   assert(projectedCopy);
   assert.equal(projectedCopy.timeline_tracks[0].property, "visual.x");
+  assert(projectedCopy.interactive_events.includes("pointer_click"));
+  assert(evidence.godot.ready.interactive_thing_ids.includes(copiedFirst.thing_id));
+  evidence.checks.copied_rule_reaches_real_godot=true;
   const projectedOriginal = projection.things.find((row) => row.thing_id === first);
   assert(projectedOriginal.interactive_events.includes("pointer_click"));
   evidence.checks.real_godot_projects_both_instances = true;

@@ -187,6 +187,13 @@ try {
   assert.equal(state.authoring.connections.connections[0].play_supported, true);
   evidence.checks.connection_survives_save_reload = true;
 
+  await page.getByTestId("stage-thing-" + lampId).click();
+  await page.locator('#rule-form select[name="action"]').selectOption("set_opacity");
+  await page.locator('#rule-form input[name="opacity"]').fill("0.4");
+  await page.getByTestId("save-rule").click();
+  state = await waitForState(page, value => value.canonical.things.find(t=>t.thing_id===lampId).behaviours.length===2, "independent opacity Rule");
+  await page.getByTestId("save").click();
+  state = await waitForState(page, value => value.storage.state==="saved", "save new Rule");
   const beforePlayRevision = state.canonical.project_revision_id;
   const beforePlayLampVisual = structuredClone(
     state.canonical.things.find((thing) => thing.thing_id === lampId).authored_state.visual,
@@ -259,7 +266,20 @@ try {
   );
   assert(routed, `connected Godot interaction missing; interactions=${JSON.stringify(evidence.godot.interactions)}`);
   assert.equal(routed.trigger, "pointer_click");
+  assert.equal(routed.visual.opacity, 1, "Colour Connection must not dispatch the independent opacity Rule.");
+  evidence.checks.named_command_does_not_dispatch_unrelated_rule = true;
   evidence.checks.physical_source_click_routes_connection_to_target_rule = true;
+  await canvas.click({position: {
+    x: Math.max(1, Math.min(metrics.clientWidth-1, beforePlayLampVisual.x + beforePlayLampVisual.width/2)),
+    y: Math.max(1, Math.min(metrics.clientHeight-1, beforePlayLampVisual.y + beforePlayLampVisual.height/2)),
+  }});
+  const opacityDeadline = Date.now() + 30_000;
+  while (!evidence.godot.interactions.some(row=>row.source_thing_id===lampId && row.thing_id===lampId && Math.abs(row.visual.opacity-0.4)<0.001) && Date.now()<opacityDeadline) {
+    if (evidence.godot.error) throw new Error(evidence.godot.error);
+    await page.waitForTimeout(50);
+  }
+  assert(evidence.godot.interactions.some(row=>row.source_thing_id===lampId && row.thing_id===lampId && Math.abs(row.visual.opacity-0.4)<0.001));
+  evidence.checks.real_godot_local_opacity_rule = true;
 
   state = await editorState(page);
   assert.equal(state.canonical.project_revision_id, beforePlayRevision);
