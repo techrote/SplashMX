@@ -81,6 +81,29 @@ CLICKED_PORT_ID = PortId("clicked")
 CHANGE_COLOUR_PORT_ID = PortId("change-colour")
 CLICKED_PORT_NAME = "Clicked"
 CHANGE_COLOUR_PORT_NAME = "Change colour"
+VISUAL_OPACITY_RULE_KIND = "visual-opacity"
+VISUAL_POSITION_RULE_KIND = "visual-position"
+SET_OPACITY_PORT_ID = PortId("set-opacity")
+MOVE_TO_PORT_ID = PortId("move-to")
+VISUAL_COMMANDS = {
+    CHANGE_COLOUR_PORT_ID: (VISUAL_FILL_RULE_KIND, CHANGE_COLOUR_PORT_NAME),
+    SET_OPACITY_PORT_ID: (VISUAL_OPACITY_RULE_KIND, "Set opacity"),
+    MOVE_TO_PORT_ID: (VISUAL_POSITION_RULE_KIND, "Move to position"),
+}
+
+
+def visual_rule_for_port(thing: ThingRecord, port_id: PortId) -> BehaviourAttachmentRecord | None:
+    spec = VISUAL_COMMANDS.get(port_id)
+    if spec is None:
+        return None
+    candidates = [
+        row for row in thing.behaviours.values()
+        if row.authored_config.get("projection") == "Rule"
+        and row.authored_config.get("author_kind") == spec[0]
+        and row.authored_config.get("event") == POINTER_CLICK_EVENT
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
 VISUAL_EASINGS = frozenset({"linear", "ease-in", "ease-out", "smoothstep", "hold"})
 _VISUAL_DEFAULTS = {
     "x": 64.0,
@@ -784,6 +807,48 @@ class AuthoringSession:
         self.programs[revision] = program
         return aid
 
+    def set_visual_action_rule(
+        self, thing_id: str | ThingId, *, kind: str, values: Mapping[str, Any],
+        attachment_id: str | None = None,
+    ) -> BehaviourAttachmentId:
+        """Author bounded position/opacity commands using the existing Rule IR."""
+        if kind == VISUAL_OPACITY_RULE_KIND:
+            port_id, fields = SET_OPACITY_PORT_ID, ("opacity",)
+        elif kind == VISUAL_POSITION_RULE_KIND:
+            port_id, fields = MOVE_TO_PORT_ID, ("x", "y")
+        else:
+            raise AuthoringError("authoring.invalid_behaviour", "Choose a supported visual action.")
+        if not isinstance(values, Mapping) or set(values) != set(fields):
+            raise AuthoringError("authoring.invalid_behaviour", "Supply exactly the parameters for this action.")
+        tid = thing_id if isinstance(thing_id, ThingId) else ThingId(thing_id)
+        thing = self.document.things.get(tid)
+        if thing is None or thing.tombstoned or not isinstance(thing.authored_state.get("visual"), Mapping):
+            raise AuthoringError("authoring.rule_requires_visual", "Choose a visible Thing for this Rule.")
+        target = _normalise_visual_state(values, base=thing.authored_state["visual"])
+        actions = [{"action": "set_public", "key": "visual." + key, "value": target[key]} for key in fields]
+        existing = visual_rule_for_port(thing, port_id)
+        if attachment_id is None and any(row.authored_config.get("author_kind") == kind for row in thing.behaviours.values()):
+            raise AuthoringError("authoring.rule_exists", "Edit the existing Rule for this action.")
+        if attachment_id is not None and (existing is None or str(existing.attachment_id) != attachment_id):
+            raise AuthoringError("authoring.unsupported_rule_edit", "An existing Rule keeps its action type.")
+        port = thing.ports.get(port_id)
+        operations: list[Any] = []
+        if port is None:
+            operations.append(AddPort(tid, PortRecord(port_id, VISUAL_COMMANDS[port_id][1], PortKind.COMMAND, PortDirection.IN)))
+        elif port.kind is not PortKind.COMMAND or port.direction is not PortDirection.IN:
+            raise AuthoringError("authoring.connection_action_conflict", "This action conflicts with an advanced port.")
+        if existing is None:
+            return self._attach_projection(tid, projection="Rule", attachment_id=None,
+                event=POINTER_CLICK_EVENT, actions=actions, authored_metadata={"author_kind": kind},
+                extra_operations=operations)
+        revision = self.allocate_id("ir") + ":1"
+        program = compile_rule("author-rule", POINTER_CLICK_EVENT, actions, behaviour_revision=revision)
+        config = {"projection": "Rule", "event": POINTER_CLICK_EVENT, "actions": actions, "author_kind": kind}
+        operations.append(ReplaceBehaviourAttachment(tid, BehaviourAttachmentRecord(existing.attachment_id, revision, config)))
+        self._commit(*operations)
+        self.programs[revision] = program
+        return existing.attachment_id
+
     def remove_rule(
         self,
         thing_id: str | ThingId,
@@ -861,15 +926,15 @@ class AuthoringSession:
             )
         target_record = target.ports.get(target_port)
         if (
-            target_port != CHANGE_COLOUR_PORT_ID
+            target_port not in VISUAL_COMMANDS
             or target_record is None
             or target_record.kind is not PortKind.COMMAND
             or target_record.direction is not PortDirection.IN
-            or not self._has_visual_fill_rule(target)
+            or visual_rule_for_port(target, target_port) is None
         ):
             raise AuthoringError(
                 "authoring.connection_action_unavailable",
-                "Choose an available target action. Add a Change colour Rule to the target Thing first.",
+                "Choose an available target action. Add a matching visual Rule to the target Thing first.",
             )
 
     def connect_named(
@@ -946,19 +1011,15 @@ class AuthoringSession:
                     "thing_label": thing.label,
                     "events": [{"port_id": str(clicked.port_id), "label": clicked.name}],
                 })
-            change_colour = thing.ports.get(CHANGE_COLOUR_PORT_ID)
-            if (
-                isinstance(visual, Mapping)
-                and change_colour is not None
-                and change_colour.kind is PortKind.COMMAND
-                and change_colour.direction is PortDirection.IN
-                and self._has_visual_fill_rule(thing)
-            ):
-                targets.append({
-                    "thing_id": str(thing_id),
-                    "thing_label": thing.label,
-                    "actions": [{"port_id": str(change_colour.port_id), "label": change_colour.name}],
-                })
+            actions = []
+            if isinstance(visual, Mapping):
+                for port_id in VISUAL_COMMANDS:
+                    port = thing.ports.get(port_id)
+                    if (port is not None and port.kind is PortKind.COMMAND
+                        and port.direction is PortDirection.IN and visual_rule_for_port(thing, port_id) is not None):
+                        actions.append({"port_id": str(port_id), "label": port.name})
+            if actions:
+                targets.append({"thing_id": str(thing_id), "thing_label": thing.label, "actions": actions})
 
         cards: list[dict[str, Any]] = []
         for connection in sorted(self.document.connections.values(), key=lambda row: str(row.connection_id)):
@@ -972,26 +1033,24 @@ class AuthoringSession:
                 source is not None
                 and target is not None
                 and connection.source.port_id == CLICKED_PORT_ID
-                and connection.target.port_id == CHANGE_COLOUR_PORT_ID
+                and connection.target.port_id in VISUAL_COMMANDS
                 and source_port is not None
                 and source_port.kind is PortKind.EVENT
                 and source_port.direction is PortDirection.OUT
                 and target_port is not None
                 and target_port.kind is PortKind.COMMAND
                 and target_port.direction is PortDirection.IN
-                and self._has_visual_fill_rule(target)
+                and visual_rule_for_port(target, connection.target.port_id) is not None
             )
             stale_message = None
-            if connection.target.port_id == CHANGE_COLOUR_PORT_ID and target is not None and not self._has_visual_fill_rule(target):
+            if connection.target.port_id in VISUAL_COMMANDS and target is not None and visual_rule_for_port(target, connection.target.port_id) is None:
+                action_label = VISUAL_COMMANDS[connection.target.port_id][1]
                 stale_message = (
-                    f"{target.label} no longer has its Change colour Rule. "
+                    f"{target.label} no longer has its {action_label} Rule. "
                     "Add that Rule again, edit this Connection, or delete it."
                 )
             elif not supported:
-                stale_message = (
-                    "This advanced Connection is preserved, but this beginner Play slice "
-                    "executes only Clicked → Change colour."
-                )
+                stale_message = "This advanced Connection is preserved, but its endpoint is not supported by ordinary visual Play."
             cards.append({
                 "connection_id": str(connection.connection_id),
                 "source_thing_id": str(connection.source.thing_id),

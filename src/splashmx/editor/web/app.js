@@ -553,6 +553,26 @@ function renderLibrary() {
   }
 }
 
+const RULE_ACTIONS = {
+  "visual-fill": {action: "change_colour", label: "change its colour"},
+  "visual-opacity": {action: "set_opacity", label: "set its opacity"},
+  "visual-position": {action: "move_to", label: "move to position"},
+};
+function syncRuleFields() {
+  const form = $("#rule-form"), action = form.elements.action.value;
+  for (const [id, field, show] of [
+    ["rule-colour-field", "fill", action === "change_colour"],
+    ["rule-opacity-field", "opacity", action === "set_opacity"],
+    ["rule-x-field", "x", action === "move_to"], ["rule-y-field", "y", action === "move_to"],
+  ]) {
+    $("#" + id).hidden = !show;
+    form.elements[field].disabled = !show;
+  }
+}
+function ruleValue(rule, name, fallback) {
+  const rows = Array.isArray(rule.authored_config?.actions) ? rule.authored_config.actions : [];
+  return rows.find(row => row.action === "set_public" && row.key === "visual." + name)?.value ?? fallback;
+}
 function renderRules() {
   const form = $("#rule-form");
   const fields = $("#rule-fields");
@@ -593,6 +613,7 @@ function renderRules() {
     form.elements.fill.value = DEFAULT_RULE_FILL;
   }
 
+  syncRuleFields();
   if (!rules.length) {
     const message = document.createElement("p");
     message.className = "muted";
@@ -607,12 +628,15 @@ function renderRules() {
     card.dataset.testid = "rule-card";
     const text = document.createElement("div");
     const title = document.createElement("strong");
-    const supported = rule.authored_config?.author_kind === "visual-fill" && rule.authored_config?.event === "pointer_click";
+    const spec = RULE_ACTIONS[rule.authored_config?.author_kind];
+    const supported = Boolean(spec && rule.authored_config?.event === "pointer_click");
     const fill = beginnerRuleFill(rule);
-    title.textContent = supported ? "When this Thing is clicked → change its colour" : "Advanced Rule";
+    title.textContent = supported ? "When this Thing is clicked → " + spec.label : "Advanced Rule";
     const detail = document.createElement("span");
     detail.className = "rule-detail";
-    detail.textContent = supported ? fill : "Open Inspect for advanced details.";
+    detail.textContent = !supported ? "Open Inspect for advanced details." : spec.action === "change_colour" ? fill :
+      spec.action === "set_opacity" ? String(ruleValue(rule, "opacity", 1)) :
+      "X " + ruleValue(rule, "x", 0) + " · Y " + ruleValue(rule, "y", 0);
     text.append(title, detail);
 
     const controls = document.createElement("div");
@@ -625,9 +649,13 @@ function renderRules() {
     edit.addEventListener("click", () => {
       form.elements.attachment_id.value = rule.attachment_id;
       form.elements.event.value = "pointer_click";
-      form.elements.action.value = "change_colour";
+      form.elements.action.value = spec.action;
       form.elements.fill.value = fill;
-      form.elements.fill.focus();
+      form.elements.opacity.value = String(ruleValue(rule, "opacity", 1));
+      form.elements.x.value = String(ruleValue(rule, "x", 0));
+      form.elements.y.value = String(ruleValue(rule, "y", 0));
+      syncRuleFields();
+      form.elements[spec.action === "change_colour" ? "fill" : spec.action === "set_opacity" ? "opacity" : "x"].focus();
       say("Editing Rule.");
     });
     const remove = document.createElement("button");
@@ -871,7 +899,7 @@ function renderConnectionEndpointChoices() {
   if (!projection.sources.length) {
     help.textContent = "Add a visible Thing to get a Clicked source event.";
   } else if (!projection.targets.length) {
-    help.textContent = "No compatible target action yet. Select the target Thing and add a Change colour Rule first.";
+    help.textContent = "No compatible target action yet. Select the target Thing and add a Change colour Rule or another visual Rule first.";
   } else {
     help.textContent = "Only compatible named event/action endpoints are offered here. Canonical validation runs again when you create the Connection.";
   }
@@ -1210,23 +1238,27 @@ $("#rule-form").addEventListener("submit", async (event) => {
   try {
     const thingId = selectedOne();
     const form = new FormData(formElement);
-    if (String(form.get("event")) !== "pointer_click" || String(form.get("action")) !== "change_colour") {
-      return say("Choose a supported Rule event and action.", true);
-    }
+    if (String(form.get("event")) !== "pointer_click") return say("Choose a supported Rule event.", true);
     const attachmentId = String(form.get("attachment_id") || "");
-    const data = { thing_id: thingId, author_kind: "visual-fill", fill: String(form.get("fill") || DEFAULT_RULE_FILL) };
-    if (attachmentId) {
-      data.attachment_id = attachmentId;
-      await act("updateVisualRule", data, "Rule updated.");
-    } else {
-      await act("attachRule", data, "Rule added.");
-    }
+    const action = String(form.get("action"));
+    if (action === "change_colour") {
+      const data = { thing_id: thingId, author_kind: "visual-fill", fill: String(form.get("fill") || DEFAULT_RULE_FILL) };
+      if (attachmentId) data.attachment_id = attachmentId;
+      await act(attachmentId ? "updateVisualRule" : "attachRule", data, "Colour Rule saved.");
+    } else if (action === "set_opacity" || action === "move_to") {
+      const values = action === "set_opacity" ? {opacity: Number(form.get("opacity"))} :
+        {x: Number(form.get("x")), y: Number(form.get("y"))};
+      const data = {thing_id: thingId, kind: action === "set_opacity" ? "visual-opacity" : "visual-position", values};
+      if (attachmentId) data.attachment_id = attachmentId;
+      await act("setVisualActionRule", data, "Visual Rule saved.");
+    } else return say("Choose a supported Rule action.", true);
     formElement.elements.attachment_id.value = "";
   } catch (error) {
     if (!error.message.includes("Select exactly") && error.code !== "authoring.rule_exists") throw error;
     say(error.message, true);
   }
 });
+$("#rule-form select[name=\"action\"]").addEventListener("change", syncRuleFields);
 $("#cancel-rule-edit").addEventListener("click", () => {
   const form = $("#rule-form");
   form.elements.attachment_id.value = "";

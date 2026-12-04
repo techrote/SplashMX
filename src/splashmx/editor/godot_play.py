@@ -10,7 +10,7 @@ import math
 from typing import Any, Mapping
 
 from splashmx.canonical.core import PortDirection, PortKind, ThingId
-from splashmx.editor.authoring import CLICKED_PORT_ID, VISUAL_EASINGS
+from splashmx.editor.authoring import CLICKED_PORT_ID, VISUAL_EASINGS, VISUAL_COMMANDS, visual_rule_for_port
 from splashmx.canonical.serialization import CanonicalProjectRevision
 from splashmx.runtime.godot import validate_target_value
 from splashmx.runtime.lifecycle import WorldRuntime
@@ -143,14 +143,8 @@ def _tracks(value: Any, thing_id: str) -> list[dict[str, Any]]:
 
 def _interactive_events(project: CanonicalProjectRevision, thing_id: ThingId, thing: Any) -> list[str]:
     events: set[str] = set()
-    for behaviour in thing.behaviours.values():
-        config = dict(behaviour.authored_config)
-        if (
-            config.get("projection") == "Rule"
-            and config.get("author_kind") == "visual-fill"
-            and config.get("event") == POINTER_CLICK_EVENT
-        ):
-            events.add(POINTER_CLICK_EVENT)
+    if any(visual_rule_for_port(thing, port) is not None for port in VISUAL_COMMANDS):
+        events.add(POINTER_CLICK_EVENT)
     clicked = thing.ports.get(CLICKED_PORT_ID)
     if (
         clicked is not None
@@ -227,15 +221,21 @@ def build_editor_godot_runtime_update(
     visual = _visual(state.public_state.get("visual"))
     if visual is None:
         _fail("godot_play.missing_visual", "That interactive Thing has no visible runtime state.")
-    if "visual.fill" in state.public_state:
-        visual = _visual({**visual, "fill": state.public_state["visual.fill"]})
+    overrides = {key: state.public_state["visual." + key] for key in ("fill", "x", "y", "opacity")
+                 if "visual." + key in state.public_state}
+    if overrides:
+        visual = _visual({**visual, **overrides})
         if visual is None:
             _fail("godot_play.invalid_visual", "The interactive Rule produced invalid visible state.")
+        if any(key in overrides and not -10000 <= visual[key] <= 10000 for key in ("x", "y")):
+            _fail("godot_play.invalid_visual", "The interactive position exceeds the supported Stage range.")
+        overrides = {key: visual[key] for key in overrides}
     update = {
         "contract": EDITOR_GODOT_RUNTIME_UPDATE_CONTRACT,
         "project_revision_id": str(project_revision_id),
         "thing_id": str(tid),
         "visual": visual,
+        "runtime_overrides": overrides,
     }
     try:
         validate_target_value(update, where="editor Godot runtime update")

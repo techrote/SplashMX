@@ -857,6 +857,14 @@ class WorldRuntime:
             _fail("lifecycle.not_active", f"Thing {thing_id} is not active")
         return self.runtime.dispatch(thing_id, trigger, payload, due_tick=due_tick)
 
+    def dispatch_handlers(
+        self, targets: Sequence[tuple[ThingId, BehaviourAttachmentId, str]], payload: Any = None,
+    ) -> int:
+        for thing_id, _, _ in targets:
+            if self.lifecycle.get(thing_id) is not LifecyclePhase.ACTIVE:
+                _fail("lifecycle.not_active", f"Thing {thing_id} is not active")
+        return self.runtime.enqueue_handlers(targets, payload)
+
     def unload(self, thing_id: ThingId) -> None:
         phase = self.lifecycle.get(thing_id)
         if phase not in {LifecyclePhase.ACTIVE, LifecyclePhase.DORMANT}:

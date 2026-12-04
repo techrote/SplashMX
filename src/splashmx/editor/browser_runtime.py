@@ -21,8 +21,10 @@ from splashmx.editor.authoring import (
     CLICKED_PORT_ID,
     POINTER_CLICK_EVENT,
     VISUAL_FILL_RULE_KIND,
+    VISUAL_COMMANDS,
+    visual_rule_for_port,
 )
-from splashmx.execution.ir import BudgetLimits, IRProgram, compile_rule
+from splashmx.execution.ir import BudgetLimits, ExecutionError, IRProgram, compile_rule
 from splashmx.runtime.lifecycle import LifecycleError, WorldRuntime
 from splashmx.storage.local import SQLiteProjectStore, StorageError
 
@@ -228,81 +230,46 @@ class BrowserRuntimeSession:
         if source is None or source.tombstoned or tid not in world.runtime.states:
             raise BrowserRuntimeError("browser.interaction_thing_unavailable", "That interactive Thing is not active in Play.")
 
-        local_rule = any(
-            attachment.authored_config.get("projection") == "Rule"
-            and attachment.authored_config.get("author_kind") == VISUAL_FILL_RULE_KIND
-            and attachment.authored_config.get("event") == POINTER_CLICK_EVENT
-            for attachment in source.behaviours.values()
-        )
-
-        routes: list[ThingId] = []
-        for connection in sorted(
-            self.authoring.document.connections.values(),
-            key=lambda row: str(row.connection_id),
-        ):
-            if (
-                connection.tombstoned
-                or connection.source.thing_id != tid
-                or connection.source.port_id != CLICKED_PORT_ID
-            ):
-                continue
-            source_port = source.ports.get(connection.source.port_id)
-            if (
-                source_port is None
-                or source_port.kind is not PortKind.EVENT
-                or source_port.direction is not PortDirection.OUT
-            ):
-                raise BrowserRuntimeError(
-                    "browser.connection_event_unavailable",
-                    "This Connection's source event is no longer available. Edit or delete the Connection.",
-                )
-            target = self.authoring.document.things.get(connection.target.thing_id)
-            target_port = None if target is None else target.ports.get(connection.target.port_id)
-            target_rule = False if target is None else any(
-                attachment.authored_config.get("projection") == "Rule"
-                and attachment.authored_config.get("author_kind") == VISUAL_FILL_RULE_KIND
-                and attachment.authored_config.get("event") == POINTER_CLICK_EVENT
-                for attachment in target.behaviours.values()
-            )
-            if (
-                target is None
-                or target.tombstoned
-                or connection.target.port_id != CHANGE_COLOUR_PORT_ID
-                or target_port is None
-                or target_port.kind is not PortKind.COMMAND
-                or target_port.direction is not PortDirection.IN
-                or not target_rule
-                or connection.target.thing_id not in world.runtime.states
-            ):
-                raise BrowserRuntimeError(
-                    "browser.connection_action_unavailable",
-                    "This Connection's target action is no longer available. Add the target's Change colour Rule again, edit the Connection, or delete it.",
-                )
-            routes.append(connection.target.thing_id)
-
-        if not local_rule and not routes:
-            raise BrowserRuntimeError(
-                "browser.no_matching_interaction",
-                "This Thing has no matching Rule or supported outgoing Connection.",
-            )
-
-        before_faults = len(world.runtime.faults)
+        local_rule = any(visual_rule_for_port(source, port) is not None for port in VISUAL_COMMANDS)
+        # A physical click triggers local pointer handlers. A named incoming
+        # command selects exactly its corresponding Behaviour, not every click Rule.
+        selected = []
         affected: list[ThingId] = []
         if local_rule:
-            if world.dispatch(tid, POINTER_CLICK_EVENT, payload) <= 0:
-                raise BrowserRuntimeError(
-                    "browser.no_matching_interaction",
-                    "This Thing's click Rule could not be dispatched.",
-                )
-            affected.append(tid)
-        for target_id in routes:
-            if world.dispatch(target_id, POINTER_CLICK_EVENT, payload) <= 0:
-                raise BrowserRuntimeError(
-                    "browser.connection_action_unavailable",
-                    "This Connection's target action could not be dispatched. Edit or delete the Connection.",
-                )
+            for attachment_id in world.runtime.attachment_order.get(tid, ()):
+                program = world.runtime.programs[(tid, attachment_id)]
+                for handler in program.handlers:
+                    if handler.trigger == POINTER_CLICK_EVENT:
+                        selected.append((tid, attachment_id, handler.handler_id))
+            if selected:
+                affected.append(tid)
+        for connection in sorted(self.authoring.document.connections.values(), key=lambda row: str(row.connection_id)):
+            if connection.tombstoned or connection.source.thing_id != tid or connection.source.port_id != CLICKED_PORT_ID:
+                continue
+            source_port = source.ports.get(connection.source.port_id)
+            if source_port is None or source_port.kind is not PortKind.EVENT or source_port.direction is not PortDirection.OUT:
+                raise BrowserRuntimeError("browser.connection_event_unavailable", "This Connection's source event is no longer available. Edit or delete the Connection.")
+            target_id = connection.target.thing_id
+            target = self.authoring.document.things.get(target_id)
+            target_port = None if target is None else target.ports.get(connection.target.port_id)
+            target_rule = None if target is None else visual_rule_for_port(target, connection.target.port_id)
+            if (target is None or target.tombstoned or target_port is None or target_rule is None
+                or target_port.kind is not PortKind.COMMAND or target_port.direction is not PortDirection.IN
+                or target_id not in world.runtime.states):
+                raise BrowserRuntimeError("browser.connection_action_unavailable", "This Connection's target action is no longer available. Restore its matching Rule, edit the Connection, or delete it.")
+            program = world.runtime.programs.get((target_id, target_rule.attachment_id))
+            handlers = [] if program is None else [handler for handler in program.handlers if handler.trigger == POINTER_CLICK_EVENT]
+            if len(handlers) != 1:
+                raise BrowserRuntimeError("browser.connection_action_unavailable", "The named action cannot be dispatched.")
+            selected.append((target_id, target_rule.attachment_id, handlers[0].handler_id))
             affected.append(target_id)
-
+        if not selected:
+            raise BrowserRuntimeError("browser.no_matching_interaction", "This Thing has no matching Rule or supported outgoing Connection.")
+        before_faults = len(world.runtime.faults)
+        try:
+            world.dispatch_handlers(selected, payload)
+        except (ExecutionError, LifecycleError) as exc:
+            raise BrowserRuntimeError(exc.code, str(exc), cause=exc) from exc
         world.runtime.run_current_tick()
         if len(world.runtime.faults) > before_faults:
             fault = world.runtime.faults[-1]

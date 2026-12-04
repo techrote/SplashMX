@@ -287,6 +287,7 @@ func _on_editor_live_projection(_result, response_code, _headers, body):
             "base_visual": visual.duplicate(true),
             "timeline_tracks": tracks.duplicate(true),
             "sample_visual": visual.duplicate(true),
+            "runtime_overrides": {},
         }
         _live_bindings[thing_id] = binding
         for track in tracks:
@@ -406,6 +407,8 @@ func _apply_editor_live_tick(tick):
             var value = _timeline_value(track, tick)
             if value != null:
                 visual[key] = value
+        for key in binding["runtime_overrides"]:
+            visual[key] = binding["runtime_overrides"][key]
         _apply_binding_visual(binding, visual)
 
 
@@ -556,7 +559,16 @@ func _on_editor_live_event_completed(
             _fatal("editor-live interaction visual is invalid")
             return
         var binding = _live_bindings[update_thing_id]
+        var overrides = update.get("runtime_overrides", {})
+        if typeof(overrides) != TYPE_DICTIONARY:
+            _fatal("editor-live interaction overrides are invalid")
+            return
+        for key in overrides:
+            if not ["fill", "x", "y", "opacity"].has(str(key)):
+                _fatal("editor-live interaction override property is unsupported")
+                return
         binding["base_visual"] = visual.duplicate(true)
+        binding["runtime_overrides"] = overrides.duplicate(true)
         _apply_editor_live_tick(_live_elapsed_tick)
         print("SMX051D_INTERACTION=" + JSON.stringify({
             "contract": "splashmx.editor-godot-interaction/1",

@@ -625,6 +625,23 @@ class ExecutionRuntime:
             )
         return len(matches)
 
+    def enqueue_handlers(
+        self, targets: Sequence[tuple[ThingId, BehaviourAttachmentId, str]],
+        payload_value: Any = None,
+    ) -> int:
+        """Validate the entire exact-handler fanout before publishing queued work."""
+        if self._live_queue_count() + len(targets) > self.budgets.queue_entries:
+            _fail("execution.queue_budget", "dispatch would exceed queue-entry budget")
+        _validate_plain(payload_value, where="dispatch payload")
+        for thing_id, attachment_id, handler_id in targets:
+            program = self.programs.get((thing_id, attachment_id))
+            if program is None or handler_id not in {handler.handler_id for handler in program.handlers}:
+                _fail("execution.unknown_handler", "dispatch contains an unavailable attachment handler")
+        for thing_id, attachment_id, handler_id in targets:
+            self._enqueue(Activation(self.logical_tick, self._next_sequence(), thing_id, attachment_id,
+                handler_id, deepcopy(payload_value)))
+        return len(targets)
+
     def enqueue_handler(
         self, thing_id: ThingId, attachment_id: BehaviourAttachmentId,
         handler_id: str, payload_value: Any = None, *, due_tick: int | None = None,

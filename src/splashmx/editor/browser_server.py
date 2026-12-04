@@ -350,6 +350,9 @@ class BrowserBridge:
                 actions = data.get("actions")
                 if actions is not None and not isinstance(actions, list): raise AuthoringError("authoring.invalid_behaviour", "Actions must be a list.")
                 result = str(method(_string(data, "thing_id"), attachment_id=_optional_string(data, "attachment_id"), event=str(data.get("event", "activate")), actions=actions))
+        elif action == "setVisualActionRule":
+            result = str(self.session.set_visual_action_rule(_string(data, "thing_id"), kind=_string(data, "kind"),
+                values=_mapping(data.get("values"), "values"), attachment_id=_optional_string(data, "attachment_id")))
         elif action == "updateVisualRule":
             result = str(self.session.update_visual_rule(_string(data, "thing_id"), _string(data, "attachment_id"), fill=_string(data, "fill")))
         elif action == "removeRule":
